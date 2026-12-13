@@ -14,7 +14,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: registry-shim-deploy
@@ -35,12 +34,12 @@ jobs:
       - name: Set up QEMU (multi-arch builds)
         uses: docker/setup-qemu-action@v3
 
-      - name: Log in to GHCR
+      - name: Log in to the Gitea container registry
         uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ${{ secrets.GITEA_REGISTRY }}
+          username: ${{ secrets.GITEA_REGISTRY_USER }}
+          password: ${{ secrets.GITEA_REGISTRY_TOKEN }}
 
       - name: Build and push image
         uses: docker/build-push-action@v6
@@ -50,8 +49,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}/registry-shim:${{ github.sha }}
-            ghcr.io/${{ github.repository }}/registry-shim:latest
+            ${{ secrets.GITEA_REGISTRY }}/${{ secrets.GITEA_REGISTRY_NAMESPACE }}/registry-shim:${{ github.sha }}
+            ${{ secrets.GITEA_REGISTRY }}/${{ secrets.GITEA_REGISTRY_NAMESPACE }}/registry-shim:latest
 
       - name: Trigger Jenkins deployment
         if: env.JENKINS_URL != '' && env.JENKINS_JOB_TOKEN != '' && env.JENKINS_AUTH != ''
