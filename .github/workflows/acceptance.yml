@@ -1,0 +1,30 @@
+# Opt-in acceptance tests (plan §10): drive a real tofu CLI against a
+# disposable Openship instance. Run manually with the instance secrets set.
+# NEVER point these at a production instance — tests create and destroy
+# applications.
+name: acceptance
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    env:
+      TF_ACC: "1"
+      OPENSHIP_URL: ${{ secrets.ACC_OPENSHIP_URL }}
+      OPENSHIP_TOKEN: ${{ secrets.ACC_OPENSHIP_TOKEN }}
+      OPENSHIP_ORGANIZATION_ID: ${{ secrets.ACC_OPENSHIP_ORGANIZATION_ID }}
+      OPENSHIP_SERVER_ID: ${{ secrets.ACC_OPENSHIP_SERVER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: v1.13.11
+      - name: Run acceptance tests
+        run: go test ./internal/provider/ -run 'TestAcc' -v -timeout 45m
