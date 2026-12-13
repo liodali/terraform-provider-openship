@@ -21,3 +21,4 @@ openship-dev.tofurc
 deploy/secrets/
 deploy/.env
 deploy/ansible/inventory.ini
+deploy/jenkins/

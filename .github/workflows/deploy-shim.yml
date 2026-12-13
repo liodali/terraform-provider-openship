@@ -1,0 +1,59 @@
+# Builds the registry-shim image, pushes it to GHCR, then triggers the
+# Jenkins deployment job (stored in Jenkins — its definition is NOT in this
+# repository). Jenkins pulls the image on the VPS with podman and runs it
+# behind Traefik (labels on the podman run command).
+name: deploy-shim
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/registry-shim/**"
+      - "Dockerfile"
+      - ".github/workflows/deploy-shim.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: registry-shim-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    env:
+      # Optional: set these repository secrets to trigger the Jenkins deploy;
+      # without them the workflow only publishes the image.
+      JENKINS_URL: ${{ secrets.JENKINS_URL }}
+      JENKINS_JOB_TOKEN: ${{ secrets.JENKINS_JOB_TOKEN }}
+      JENKINS_AUTH: ${{ secrets.JENKINS_AUTH }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/registry-shim:${{ github.sha }}
+            ghcr.io/${{ github.repository }}/registry-shim:latest
+
+      - name: Trigger Jenkins deployment
+        if: env.JENKINS_URL != '' && env.JENKINS_JOB_TOKEN != '' && env.JENKINS_AUTH != ''
+        run: |
+          curl -fsS -X POST \
+            "${JENKINS_URL}/job/openship-tofu-registry/buildWithParameters" \
+            --user "${JENKINS_AUTH}" \
+            --data-urlencode "token=${JENKINS_JOB_TOKEN}" \
+            --data-urlencode "IMAGE_TAG=${{ github.sha }}"

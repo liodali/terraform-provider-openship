@@ -58,25 +58,19 @@ mkdir -p deploy/secrets && cp provider-releases.pub.asc deploy/secrets/
 docker compose -f deploy/tofu-registry.compose.yml up -d --build
 ```
 
-Then route the hostname through **Traefik** — the compose file already
-carries the labels (router `Host(...)`, websecure entrypoint, your
-certificate resolver), so the shim registers itself with your running
-Traefik instance once the container joins Traefik's network. Set
-`TOFU_HOST` and `TRAEFIK_CERTRESOLVER` in `deploy/.env`. OpenTofu requires
+Then route the hostname through **Traefik** — Jenkins runs the shim with
+`podman run` and Traefik labels directly (no compose file): it removes the
+previous container, pulls the image from GHCR, and registers itself with
+your Traefik instance via the labels. The hostname, cert resolver, and
+external URL live in the VPS's `/opt/tofu-registry/env`. OpenTofu requires
 HTTPS for registry discovery on any non-localhost host — Traefik's
-certificate resolver covers it. (Without Traefik, the shim can serve TLS
-itself: mount a cert/key and pass `--tls-cert/--tls-key`.)
+certificate resolver covers it. Full flow: `docs/ci-cd.md`.
 
 ## CI/CD
 
-Deployment pipelines live in our Jenkins instance and are intentionally
-kept out of this public repository. The pipeline builds the shim image,
-pushes it to the container registry, deploys it on the VPS via compose
-(podman-first), and health-checks the discovery document. Required Jenkins
-credentials: the container-registry login, an SSH key for the deployment
-host, and the armored public release key. Day-to-day the shim needs no
-redeploy — new provider versions are discovered automatically from GitHub
-releases.
+See `docs/ci-cd.md`: the GitHub workflow builds + pushes the shim image to
+GHCR and webhooks the Jenkins deployment job (pipeline stored in Jenkins,
+not in this repository).
 
 ## Verified behavior
 
