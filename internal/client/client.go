@@ -1,0 +1,369 @@
+// Package client is a small typed REST client for the Openship public API.
+//
+// It speaks the exact wire contract the TypeScript SDK
+// (packages/sdk in the openship repository) speaks, so request/response drift
+// is caught by the fixture tests in this package, never by users. The provider
+// must never shell out to any CLI or import server internals: everything goes
+// through these HTTP calls, mirroring docs/opentofu-provider-phase1-findings.md.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// ErrNotFound is returned when the API answers 404 for a resource lookup.
+// OpenTofu refresh treats it as "removed from the server", never as an
+// authorization failure (permission problems are APIError with 401/403).
+var ErrNotFound = errors.New("openship: resource not found")
+
+// APIError carries the API's diagnostic surface: status, machine-readable
+// code (e.g. DEPLOYMENT_IN_PROGRESS), message, and the X-Request-ID the
+// server echoed for support.
+type APIError struct {
+	Status    int    `json:"-"`
+	Code      string `json:"code,omitempty"`
+	Message   string `json:"message,omitempty"`
+	RequestID string `json:"-"`
+}
+
+func (e *APIError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("openship api: %s (%s, status %d)", e.Message, e.Code, e.Status)
+	}
+	return fmt.Sprintf("openship api: %s (status %d)", e.Message, e.Status)
+}
+
+// IsCode reports whether the error carries the given API error code
+// (e.g. "DEPLOYMENT_IN_PROGRESS").
+func IsCode(err error, code string) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == code
+}
+
+// Client calls one Openship instance with one scoped bearer credential.
+// The zero value is not usable; use New.
+type Client struct {
+	base           string // endpoint including the /api suffix
+	token          string
+	organizationID string
+	http           *http.Client
+}
+
+// New normalizes the instance endpoint (an optional trailing /api is fine)
+// and returns a client. Redirects are refused entirely, mirroring the SDK:
+// credentials must never cross origins (plan §6 authentication rules).
+func New(endpoint, token, organizationID string) (*Client, error) {
+	if endpoint == "" {
+		return nil, errors.New("openship: endpoint is required")
+	}
+	if !strings.Contains(endpoint, "://") {
+		endpoint = "https://" + endpoint
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("openship: invalid endpoint: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, errors.New("openship: endpoint must be an http(s) URL")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("openship: endpoint must not contain credentials, query, or fragment")
+	}
+	base := strings.TrimRight(parsed.String(), "/")
+	base = strings.TrimSuffix(base, "/api")
+
+	return &Client{
+		base:           base + "/api",
+		token:          token,
+		organizationID: organizationID,
+		http: &http.Client{
+			Timeout: 60 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return errors.New("openship: refusing to follow a redirect (credentials must not cross origins)")
+			},
+		},
+	}, nil
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("openship: encode request: %w", err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+
+	request, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return fmt.Errorf("openship: build request: %w", err)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.organizationID != "" {
+		// Fixed tenant scope, identical to the TypeScript SDK's contract
+		// (X-Organization-Id + X-Openship-Scope: fixed, validated against
+		// GET /api/health sdk.fixedOrganizationScope).
+		request.Header.Set("X-Organization-Id", c.organizationID)
+		request.Header.Set("X-Openship-Scope", "fixed")
+	}
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return fmt.Errorf("openship: request %s %s: %w", method, path, err)
+	}
+	defer response.Body.Close()
+
+	payload, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	if err != nil {
+		return fmt.Errorf("openship: read response: %w", err)
+	}
+
+	if response.StatusCode >= 300 {
+		apiErr := &APIError{
+			Status:    response.StatusCode,
+			Message:   strings.TrimSpace(string(payload)),
+			RequestID: response.Header.Get("X-Request-ID"),
+		}
+		var decoded struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		}
+		if json.Unmarshal(payload, &decoded) == nil {
+			switch {
+			case decoded.Error != "":
+				apiErr.Message = decoded.Error
+			case decoded.Message != "":
+				apiErr.Message = decoded.Message
+			}
+			apiErr.Code = decoded.Code
+		}
+		if response.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%w: %s: %s", ErrNotFound, path, apiErr.Message)
+		}
+		return apiErr
+	}
+
+	if out != nil {
+		if err := json.Unmarshal(payload, out); err != nil {
+			return fmt.Errorf("openship: decode response from %s %s: %w", method, path, err)
+		}
+	}
+	return nil
+}
+
+// envelope mirrors the API's { data: ... } response wrapping.
+type envelope[T any] struct {
+	Data T `json:"data"`
+}
+
+// ─── Health ──────────────────────────────────────────────────────────────────
+
+// HealthResult is the subset of GET /health the provider validates
+// (organization-scope support) before running operations.
+type HealthResult struct {
+	SDK struct {
+		Protocol              int  `json:"protocol"`
+		FixedOrganizationScope bool `json:"fixedOrganizationScope"`
+	} `json:"sdk"`
+}
+
+// Health fetches the instance health document.
+func (c *Client) Health(ctx context.Context) (*HealthResult, error) {
+	var result HealthResult
+	if err := c.do(ctx, http.MethodGet, "/health", nil, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ─── Servers ─────────────────────────────────────────────────────────────────
+
+// Server is the subset of the server contract the provider consumes
+// (a lookup target only — servers are never managed by this provider).
+type Server struct {
+	ID        string  `json:"id"`
+	Name      *string `json:"name"`
+	IsLocal   bool    `json:"isLocal"`
+	SSHHost   *string `json:"sshHost"`
+	CreatedAt string  `json:"createdAt"`
+}
+
+// GetServer resolves one server by its stable ID, scoped to the organization.
+func (c *Client) GetServer(ctx context.Context, id string) (*Server, error) {
+	var wrapped envelope[Server]
+	if err := c.do(ctx, http.MethodGet, "/servers/"+url.PathEscape(id), nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+// ─── Projects ────────────────────────────────────────────────────────────────
+
+// EnsureProjectBody is the create/update payload for POST /projects/ensure.
+//
+// DELIBERATELY has no `services` field: EnsureProjectBody.services is a
+// whole-set replace ("services not listed are removed") and this provider
+// converges services one at a time. See findings §1 and §8 rule 1.
+type EnsureProjectBody struct {
+	Name     string `json:"name"`
+	ServerID string `json:"serverId,omitempty"`
+	Slug     string `json:"slug,omitempty"`
+}
+
+// EnsureProjectResult is the POST /projects/ensure response: idempotent
+// upsert keyed by explicit projectId or org-scoped slugified name.
+type EnsureProjectResult struct {
+	Success   bool   `json:"success"`
+	ProjectID string `json:"project_id"`
+	Created   bool   `json:"created"`
+}
+
+// EnsureProject creates the project once and returns the SAME project on
+// retried calls (blocking question 4: the idempotent create path).
+func (c *Client) EnsureProject(ctx context.Context, body EnsureProjectBody) (*EnsureProjectResult, error) {
+	var result EnsureProjectResult
+	if err := c.do(ctx, http.MethodPost, "/projects/ensure", body, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// Project is the subset of the project contract the provider owns.
+// serverId is create-only upstream: PATCH cannot retarget a project, so the
+// resource marks it immutable (RequiresReplace) rather than silently failing.
+type Project struct {
+	ID                 string  `json:"id"`
+	OrganizationID     string  `json:"organizationId"`
+	Name               string  `json:"name"`
+	Slug               string  `json:"slug"`
+	CreatedAt          string  `json:"createdAt"`
+	UpdatedAt          string  `json:"updatedAt"`
+	ServerID           *string `json:"serverId"`
+	ActiveDeploymentID *string `json:"activeDeploymentId"`
+	DeletionInProgress bool    `json:"deletionInProgress"`
+}
+
+// GetProject reads one project. 404 maps to ErrNotFound.
+func (c *Client) GetProject(ctx context.Context, id string) (*Project, error) {
+	var wrapped envelope[Project]
+	if err := c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(id), nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+// UpdateProjectBody is the generic project PATCH. It deliberately omits
+// serverId (create-only upstream; a target change is a deploy operation) and
+// every other field the provider does not own. PATCH merges per field:
+// only fields OpenTofu owns are ever sent.
+type UpdateProjectBody struct {
+	Name *string `json:"name,omitempty"`
+	Slug *string `json:"slug,omitempty"`
+}
+
+// UpdateProject patches only OpenTofu-owned fields (findings §4: never a
+// broad replacement payload).
+func (c *Client) UpdateProject(ctx context.Context, id string, body UpdateProjectBody) (*Project, error) {
+	var wrapped envelope[Project]
+	if err := c.do(ctx, http.MethodPatch, "/projects/"+url.PathEscape(id), body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+// RemoveProjectResult is the DELETE /projects/:id response.
+type RemoveProjectResult struct {
+	OK      bool           `json:"ok"`
+	Message string         `json:"message"`
+	Steps   []RemoveStep   `json:"steps"`
+}
+
+// RemoveStep is one teardown step the server performed or refused.
+type RemoveStep struct {
+	Step    string `json:"step"`
+	Status  string `json:"status,omitempty"`
+	Details string `json:"details,omitempty"`
+}
+
+// DeleteProject removes the project with default options: volumes are
+// PRESERVED unless the API is explicitly asked to wipe them — this provider
+// never sends wipeVolumes (plan §7 delete rules).
+func (c *Client) DeleteProject(ctx context.Context, id string) (*RemoveProjectResult, error) {
+	var result RemoveProjectResult
+	if err := c.do(ctx, http.MethodDelete, "/projects/"+url.PathEscape(id), nil, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ─── Services (read-only in this scaffold) ───────────────────────────────────
+
+// ServiceSummary is one service row as returned by the project's service list.
+type ServiceSummary struct {
+	ID    string  `json:"id"`
+	Name  string  `json:"name"`
+	Image *string `json:"image"`
+}
+
+// ListProjectServices returns the project's service rows. The project Delete
+// pre-check uses it to refuse destroying a project that still has services
+// OpenTofu does not manage (findings Q6 gap; plan §7 delete rules).
+func (c *Client) ListProjectServices(ctx context.Context, projectID string) ([]ServiceSummary, error) {
+	var wrapped struct {
+		Services []ServiceSummary `json:"services"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(projectID)+"/services", nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return wrapped.Services, nil
+}
+
+// ─── Deployments (read-only in this scaffold) ────────────────────────────────
+
+// Deployment is the subset of the deployment contract the provider polls.
+// status is the persisted enum: queued | building | deploying | ready |
+// failed | cancelled | partial_failure | action_required | rejected |
+// no_changes (plus reconciling). It is durable and survives provider
+// restarts (findings Q5).
+type Deployment struct {
+	ID           string  `json:"id"`
+	ProjectID    string  `json:"projectId"`
+	Status       string  `json:"status"`
+	ErrorMessage *string `json:"errorMessage"`
+	ErrorCode    *string `json:"errorCode"`
+	CreatedAt    string  `json:"createdAt"`
+	IsActive     bool    `json:"isActive"`
+}
+
+// DeploymentPage is the paginated deployment history.
+type DeploymentPage struct {
+	Data  []Deployment `json:"data"`
+	Total int          `json:"total"`
+}
+
+// ListProjectDeployments returns the project's deployment history, newest
+// first. The provider uses it to re-derive an in-flight deployment after a
+// lost post-admission state (findings §5 recovery path).
+func (c *Client) ListProjectDeployments(ctx context.Context, projectID string) (*DeploymentPage, error) {
+	var page DeploymentPage
+	if err := c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(projectID)+"/deployments?perPage=20", nil, &page); err != nil {
+		return nil, err
+	}
+	return &page, nil
+}

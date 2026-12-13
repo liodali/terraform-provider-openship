@@ -1,0 +1,28 @@
+# Staged now, finalized in plan §9 Phase 4 (OpenTofu Registry submission:
+# GPG signing, download manifests, protocol checks). Not runnable until the
+# release signing key and registry namespace are confirmed.
+version: 2
+
+project_name: openship
+
+builds:
+  - id: openship
+    main: .
+    binary: terraform-provider-openship
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"

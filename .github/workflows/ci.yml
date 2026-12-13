@@ -1,0 +1,30 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./...
+
+  # Acceptance tests need a pinned OpenTofu binary and a disposable Openship
+  # instance (plan §10: never run destructive acceptance tests against
+  # production). Enable once the service resource exists.
+  # acceptance:
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: opentofu/setup-opentofu@v1
+  #       with:
+  #         tofu_version: v1.11.0

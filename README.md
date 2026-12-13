@@ -1,0 +1,56 @@
+# Openship OpenTofu provider
+
+Status: **scaffold — not implemented, not published.** Follows
+`docs/opentofu-provider-plan.md` (in the openship repository) and the Phase 1
+contract mapping in `docs/opentofu-provider-phase1-findings.md`.
+
+Allows OpenTofu to manage application configuration through the Openship
+public API. Openship continues to execute deployments, operate containers, and
+manage routing and TLS. The runtime and distribution target is **OpenTofu**
+(`tofu`); no HashiCorp Terraform CLI or Registry is required.
+
+## Implemented (Phase 2 foundation)
+
+- Provider configuration: `endpoint`, `organization_id`, `token` (or
+  `OPENSHIP_TOKEN` in the runner environment).
+- `data.openship_server` — resolve an existing connected server by stable ID.
+- `openship_project` — idempotent create (`POST /projects/ensure`), patch-only
+  updates, guarded delete (refuses unmanaged children, never wipes volumes),
+  import, and plan-time refusal of destination changes.
+
+The `openship_service` resource (image deploys, readiness, scoped
+`serviceIds` admission) is the deployment MVP (plan §9 Phase 3). Domains are
+follow-up.
+
+## Design rules baked in (see the findings document)
+
+- IDs are identity; names are never assumed unique.
+- The server is a data source only — no managed server resource, no
+  `DELETE /servers/:id`, ever.
+- Config writes never deploy; admission is an explicit, scoped
+  `POST /deployments` call with a durable `deployment_id` (Phase 3).
+- `replicas`/scaling is never written by this provider.
+- Environment variables are per-key owned: merge/null-remove only.
+- Deletion preserves persistent data by default and refuses to cascade.
+
+## Development
+
+```sh
+go build ./... && go vet ./... && go test ./...
+```
+
+Run against a disposable instance with OpenTofu development overrides:
+
+```sh
+go build -o terraform-provider-openship .
+export TF_CLI_CONFIG_FILE=$PWD/openship-dev.tofurc
+# openship-dev.tofurc: dev_overrides for registry.opentofu.org/liodali/openship
+```
+
+The live validation harness for the API contract lives in the openship
+repository: `bun run validate:opentofu` (see
+`docs/opentofu-provider-phase1-findings.md` §10).
+
+## License
+
+MPL-2.0 (matching terraform-plugin-framework; see plan §6 licensing notes).
