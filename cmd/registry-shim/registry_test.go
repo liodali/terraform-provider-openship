@@ -5,6 +5,7 @@ package main
 // (docs/registry-shim.md).
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,13 +14,18 @@ import (
 	"testing"
 )
 
-// fakeGitea serves a release list like GET /api/v1/repos/{owner}/{repo}/releases.
-func fakeGitea(t *testing.T, authz string) *httptest.Server {
+// fakeForge serves a release list like the forge's releases endpoint
+// (github: /repos/{owner}/{repo}/releases — gitea uses the same shape).
+func fakeForge(t *testing.T, authz string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	serverURL := "" // filled once the server is created
-	mux.HandleFunc("GET /api/v1/repos/liodali/terraform-provider-openship/releases", func(w http.ResponseWriter, r *http.Request) {
-		if authz != "" && r.Header.Get("Authorization") != "token "+authz {
+
+	zipLinux := "asset-bytes:linux_amd64.zip"
+	sumsLinux := fmt.Sprintf("%x  terraform-provider-openship_0.1.0_linux_amd64.zip\n", sha256.Sum256([]byte(zipLinux)))
+
+	mux.HandleFunc("GET /repos/liodali/terraform-provider-openship/releases", func(w http.ResponseWriter, r *http.Request) {
+		if authz != "" && r.Header.Get("Authorization") != "Bearer "+authz {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -42,8 +48,12 @@ func fakeGitea(t *testing.T, authz string) *httptest.Server {
 		]`, serverURL))
 	})
 	mux.HandleFunc("GET /releases/dl/", func(w http.ResponseWriter, r *http.Request) {
-		if authz != "" && r.Header.Get("Authorization") != "token "+authz {
+		if authz != "" && r.Header.Get("Authorization") != "Bearer "+authz {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") && !strings.Contains(r.URL.Path, "v010") {
+			fmt.Fprint(w, sumsLinux)
 			return
 		}
 		fmt.Fprint(w, "asset-bytes:"+strings.TrimPrefix(r.URL.Path, "/releases/dl/"))
@@ -53,11 +63,12 @@ func fakeGitea(t *testing.T, authz string) *httptest.Server {
 	return server
 }
 
-func newTestShim(t *testing.T, giteaURL, token string) *shim {
+func newTestShim(t *testing.T, forgeURL, token string) *shim {
 	t.Helper()
 	shim := newShim(shimConfig{
-		GiteaURL:    giteaURL,
-		GiteaToken:  token,
+		Forge:       "github",
+		APIBase:     forgeURL,
+		Token:       token,
 		Owner:       "liodali",
 		Repo:        "terraform-provider-openship",
 		Namespace:   "liodali",
@@ -79,7 +90,7 @@ func getJSON(t *testing.T, shim *shim, path string) (int, map[string]any) {
 }
 
 func TestServiceDiscoveryUsesRelativeURL(t *testing.T) {
-	shim := newTestShim(t, fakeGitea(t, "").URL, "")
+	shim := newTestShim(t, fakeForge(t, "").URL, "")
 	status, payload := getJSON(t, shim, "/.well-known/terraform.json")
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
@@ -90,7 +101,7 @@ func TestServiceDiscoveryUsesRelativeURL(t *testing.T) {
 }
 
 func TestVersionsSortedSemverAndFiltered(t *testing.T) {
-	shim := newTestShim(t, fakeGitea(t, "").URL, "")
+	shim := newTestShim(t, fakeForge(t, "").URL, "")
 	status, payload := getJSON(t, shim, "/v1/providers/liodali/openship/versions")
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
@@ -113,7 +124,7 @@ func TestVersionsSortedSemverAndFiltered(t *testing.T) {
 }
 
 func TestWrongNamespaceIs404(t *testing.T) {
-	shim := newTestShim(t, fakeGitea(t, "").URL, "")
+	shim := newTestShim(t, fakeForge(t, "").URL, "")
 	status, _ := getJSON(t, shim, "/v1/providers/someoneelse/openship/versions")
 	if status != http.StatusNotFound {
 		t.Fatalf("foreign namespace must 404, got %d", status)
@@ -121,7 +132,7 @@ func TestWrongNamespaceIs404(t *testing.T) {
 }
 
 func TestDownloadMetadataPointsAtShimStreaming(t *testing.T) {
-	shim := newTestShim(t, fakeGitea(t, "").URL, "")
+	shim := newTestShim(t, fakeForge(t, "").URL, "")
 	status, payload := getJSON(t, shim, "/v1/providers/liodali/openship/0.1.0/download/linux/amd64")
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
@@ -139,12 +150,14 @@ func TestDownloadMetadataPointsAtShimStreaming(t *testing.T) {
 		t.Errorf("signature asset exists; shasums_signature_url must be present: %v", payload)
 	}
 	// OpenTofu-only protocol requirements (learned the hard way, e2e-tested):
-	// 1. "shasum" must carry the 64-hex digest of the zip itself;
+	// 1. "shasum" must carry the 64-hex digest of the zip itself, as declared
+	//    in the SIGNED SHA256SUMS document;
 	// 2. keys must be served under "signing_keys.gpg_public_keys" — OpenTofu's
 	//    client ignores the legacy top-level "gpg_public_keys" and ENFORCES
 	//    signature validation on any non-default registry hostname.
-	if shasum, _ := payload["shasum"].(string); len(shasum) != 64 {
-		t.Errorf("shasum must be a 64-hex digest, got %v", payload["shasum"])
+	wantSums := fmt.Sprintf("%x", sha256.Sum256([]byte("asset-bytes:linux_amd64.zip")))
+	if shasum, _ := payload["shasum"].(string); shasum != wantSums {
+		t.Errorf("shasum must match the signed SHA256SUMS entry (%s), got %v", wantSums, payload["shasum"])
 	}
 	signingKeys, _ := payload["signing_keys"].(map[string]any)
 	if signingKeys == nil {
@@ -161,7 +174,7 @@ func TestDownloadMetadataPointsAtShimStreaming(t *testing.T) {
 }
 
 func TestUnknownPlatformIs404(t *testing.T) {
-	shim := newTestShim(t, fakeGitea(t, "").URL, "")
+	shim := newTestShim(t, fakeForge(t, "").URL, "")
 	response := httptest.NewRecorder()
 	shim.routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/providers/liodali/openship/0.1.0/download/windows/arm64", nil))
 	if response.Code != http.StatusNotFound {
@@ -171,8 +184,8 @@ func TestUnknownPlatformIs404(t *testing.T) {
 
 func TestAssetStreamsThroughShimWithToken(t *testing.T) {
 	const token = "gitea-secret"
-	gitea := fakeGitea(t, token)
-	shim := newTestShim(t, gitea.URL, token)
+	forgeServer := fakeForge(t, token)
+	shim := newTestShim(t, forgeServer.URL, token)
 
 	response := httptest.NewRecorder()
 	shim.routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/providers/liodali/openship/0.1.0/asset/linux/amd64", nil))
@@ -186,7 +199,7 @@ func TestAssetStreamsThroughShimWithToken(t *testing.T) {
 	// The binary (checksums) file streams by exact name.
 	response = httptest.NewRecorder()
 	shim.routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/asset-file/terraform-provider-openship_0.1.0_SHA256SUMS", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "SHA256SUMS") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "terraform-provider-openship_0.1.0_linux_amd64.zip") {
 		t.Fatalf("shasums stream failed: %d %q", response.Code, response.Body.String())
 	}
 }
@@ -205,5 +218,33 @@ func TestCompareSemver(t *testing.T) {
 		if got := compareSemver(tc.a, tc.b); (got > 0) != (tc.want > 0) || (got < 0) != (tc.want < 0) {
 			t.Errorf("compareSemver(%q, %q) = %d, want sign %d", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+// The forge abstraction must keep supporting self-hosted Gitea instances
+// (different API root + token scheme) alongside the default GitHub forge.
+func TestGiteaForgeEndpointAndAuthScheme(t *testing.T) {
+	config := shimConfig{
+		Forge:     "gitea",
+		APIBase:   "https://gitea.internal.example/api/v1",
+		Token:     "gitea-secret",
+		Owner:     "liodali",
+		Repo:      "terraform-provider-openship",
+		Namespace: "liodali",
+	}
+	if got, want := config.releasesEndpoint(),
+		"https://gitea.internal.example/api/v1/repos/liodali/terraform-provider-openship/releases?limit=50"; got != want {
+		t.Errorf("gitea endpoint = %q, want %q", got, want)
+	}
+	if got, want := config.authHeader(), "token gitea-secret"; got != want {
+		t.Errorf("gitea auth header = %q, want %q", got, want)
+	}
+	githubConfig := shimConfig{Forge: "github", APIBase: "https://api.github.com", Token: "gh-secret", Owner: "a", Repo: "b"}
+	if got, want := githubConfig.releasesEndpoint(),
+		"https://api.github.com/repos/a/b/releases?per_page=50"; got != want {
+		t.Errorf("github endpoint = %q, want %q", got, want)
+	}
+	if got, want := githubConfig.authHeader(), "Bearer gh-secret"; got != want {
+		t.Errorf("github auth header = %q, want %q", got, want)
 	}
 }

@@ -77,12 +77,12 @@ dev-override CLI config so no registry install is ever attempted. Without
 
 # Private provider registry for our instance
 
-The registry story: releases publish to **`gitea.internal.example`**
-(goreleaser, `GITEA_TOKEN`), and `cmd/registry-shim` serves them to OpenTofu
-as `tofu.internal.example/liodali/openship`. Deployment runbook:
-`docs/registry-shim.md` (compose file: `deploy/tofu-registry.compose.yml`).
-
-The public GitHub repository is the source mirror; no public registry is
+The registry story: releases publish to the **public GitHub repository**
+(goreleaser, normal tags), and `cmd/registry-shim` serves those artifacts to
+OpenTofu as `tofu.internal.example/liodali/openship` — public artifacts, but
+the address users configure stays ours, and signature verification is
+enforced. Deployment runbook: `docs/registry-shim.md` (compose file:
+`deploy/tofu-registry.compose.yml`). No public registry submission is
 involved.
 
 ## License

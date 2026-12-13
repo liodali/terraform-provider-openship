@@ -33,10 +33,11 @@ func main() {
 	var (
 		addr       = flag.String("addr", ":8080", "listen address")
 		external   = flag.String("external-url", "", "public base URL clients use (e.g. https://tofu.internal). Defaults to the listen address; REQUIRED behind a reverse proxy.")
-		giteaURL   = flag.String("gitea-url", os.Getenv("GITEA_URL"), "Gitea base URL, e.g. https://git.internal")
-		giteaToken = flag.String("gitea-token", os.Getenv("GITEA_TOKEN"), "Gitea token (needed for private repositories)")
-		owner      = flag.String("owner", os.Getenv("GITEA_OWNER"), "Gitea owner (user or org) holding the provider repository")
-		repo       = flag.String("repo", os.Getenv("GITEA_REPO"), "provider repository name (e.g. terraform-provider-openship)")
+		forge      = flag.String("forge", "github", "release forge: github (default) or gitea")
+		apiBase    = flag.String("api-base", os.Getenv("FORGE_API_BASE"), "forge API root. Defaults: github → https://api.github.com; gitea → instance https://host/api/v1")
+		token      = flag.String("forge-token", os.Getenv("FORGE_TOKEN"), "forge API token — OPTIONAL for public repositories (GitHub anonymous is rate-limited to 60 req/h)")
+		owner      = flag.String("owner", os.Getenv("FORGE_OWNER"), "forge owner (user or org) holding the provider repository")
+		repo       = flag.String("repo", os.Getenv("FORGE_REPO"), "provider repository name (e.g. terraform-provider-openship)")
 		namespace  = flag.String("namespace", "", "namespace clients address the provider under (defaults to --owner)")
 		binaryName = flag.String("binary-name", "", "asset base name without version/platform (defaults to --repo)")
 		tlsCert    = flag.String("tls-cert", os.Getenv("TLS_CERT"), "TLS certificate PEM. OpenTofu requires HTTPS for registry discovery; omit to terminate TLS at a reverse proxy.")
@@ -46,8 +47,8 @@ func main() {
 	)
 	flag.Parse()
 
-	if *giteaURL == "" || *owner == "" || *repo == "" {
-		log.Fatal("registry-shim: --gitea-url, --owner and --repo are required")
+	if *owner == "" || *repo == "" {
+		log.Fatal("registry-shim: --owner and --repo are required")
 	}
 	if *namespace == "" {
 		*namespace = *owner
@@ -74,9 +75,17 @@ func main() {
 		}
 	}
 
+	if *apiBase == "" {
+		if *forge == "gitea" {
+			log.Fatal("registry-shim: gitea forge requires --api-base (instance https://host/api/v1)")
+		}
+		*apiBase = "https://api.github.com"
+	}
+
 	shim := newShim(shimConfig{
-		GiteaURL:    strings.TrimRight(*giteaURL, "/"),
-		GiteaToken:  *giteaToken,
+		Forge:       *forge,
+		APIBase:     strings.TrimRight(*apiBase, "/"),
+		Token:       *token,
 		Owner:       *owner,
 		Repo:        *repo,
 		Namespace:   *namespace,
@@ -88,7 +97,7 @@ func main() {
 
 	mux := shim.routes()
 
-	log.Printf("registry-shim: %s/%s → gitea %s/%s (protocols 6.0)", *namespace, *repo, *owner, *repo)
+	log.Printf("registry-shim: %s/%s ← %s releases at %s/%s (protocols 6.0)", *namespace, *repo, *forge, *owner, *repo)
 	log.Printf("registry-shim: clients address the provider as %s/%s/openship", externalURL, *namespace)
 
 	if *tlsCert != "" && *tlsKey != "" {

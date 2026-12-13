@@ -8,17 +8,11 @@ version: 2
 #   terraform-provider-openship_<ver>_SHA256SUMS(.sig)
 project_name: terraform-provider-openship
 
-# Releases publish to OUR Gitea instance (private distribution — the
-# registry-shim serves these artifacts to tofu). Source tags are also pushed
-# to the public GitHub mirror. Token: GITEA_TOKEN env (or
-# ~/.config/goreleaser/gitea_token), created in Gitea | Settings | Applications.
-gitea_urls:
-  api: https://gitea.internal.example/api/v1
-  download: https://gitea.internal.example
-  skip_tls_verify: false
-
+# Releases publish to the public GitHub repository — the registry-shim serves
+# those artifacts to tofu users. (goreleaser can also target a self-hosted
+# Gitea via gitea_urls if distribution ever moves there.)
 release:
-  gitea:
+  github:
     owner: liodali
     name: terraform-provider-openship
 

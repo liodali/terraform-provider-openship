@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,8 +20,9 @@ import (
 )
 
 type shimConfig struct {
-	GiteaURL    string
-	GiteaToken  string
+	Forge       string // "github" | "gitea"
+	APIBase     string // full API root (https://api.github.com or instance /api/v1)
+	Token       string // optional; public repos need none
 	Owner       string
 	Repo        string
 	Namespace   string
@@ -52,8 +51,8 @@ func newShim(config shimConfig) *shim {
 	return &shim{config: config, client: &http.Client{Timeout: 60 * time.Second}, shaCache: map[string]string{}}
 }
 
-// giteaRelease mirrors the subset of the GitHub-compatible Gitea release API
-// the shim consumes.
+// giteaRelease mirrors the subset of the forge release API the shim consumes.
+// Gitea implements the GitHub release API shape, so one struct serves both.
 type giteaRelease struct {
 	TagName    string       `json:"tag_name"`
 	Prerelease bool         `json:"prerelease"`
@@ -64,6 +63,31 @@ type giteaRelease struct {
 type giteaAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+// releasesEndpoint returns the releases listing URL for the configured forge.
+func (c shimConfig) releasesEndpoint() string {
+	switch c.Forge {
+	case "gitea":
+		return fmt.Sprintf("%s/repos/%s/%s/releases?limit=50",
+			strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner), url.PathEscape(c.Repo))
+	default: // github
+		return fmt.Sprintf("%s/repos/%s/%s/releases?per_page=50",
+			strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner), url.PathEscape(c.Repo))
+	}
+}
+
+// authHeader formats the forge's credential header. GitHub uses Bearer;
+// Gitea uses its "token" scheme. Empty when no token is configured (public
+// repositories need none).
+func (c shimConfig) authHeader() string {
+	if c.Token == "" {
+		return ""
+	}
+	if c.Forge == "gitea" {
+		return "token " + c.Token
+	}
+	return "Bearer " + c.Token
 }
 
 // platformAsset is one downloadable platform build within a release version.
@@ -105,15 +129,13 @@ var (
 var versionOnlyPattern = regexp.MustCompile(`^v(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$`)
 
 func (s *shim) giteaReleases(ctx context.Context) ([]giteaRelease, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/api/v1/repos/%s/%s/releases?limit=50", s.config.GiteaURL,
-			url.PathEscape(s.config.Owner), url.PathEscape(s.config.Repo)), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.config.releasesEndpoint(), nil)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Accept", "application/json")
-	if s.config.GiteaToken != "" {
-		request.Header.Set("Authorization", "token "+s.config.GiteaToken)
+	if header := s.config.authHeader(); header != "" {
+		request.Header.Set("Authorization", header)
 	}
 	response, err := s.client.Do(request)
 	if err != nil {
@@ -306,7 +328,7 @@ func (s *shim) download(w http.ResponseWriter, request *http.Request) {
 				// OpenTofu's registry client requires the SHA256 digest of the
 				// zip itself in the metadata (a protocol extension beyond the
 				// Terraform original).
-				"shasum": s.assetSHA256(request.Context(), platform.Zip),
+				"shasum": s.sumsDigest(request.Context(), &entry, &platform),
 				// Terraform-protocol legacy location…
 				"gpg_public_keys": s.gpgPublicKeys(),
 				// …but OpenTofu's client reads the keys from signing_keys, and
@@ -361,8 +383,8 @@ func (s *shim) stream(w http.ResponseWriter, request *http.Request, asset *gitea
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if s.config.GiteaToken != "" {
-		proxyRequest.Header.Set("Authorization", "token "+s.config.GiteaToken)
+	if header := s.config.authHeader(); header != "" {
+		proxyRequest.Header.Set("Authorization", header)
 	}
 	response, err := s.client.Do(proxyRequest)
 	if err != nil {
@@ -415,32 +437,49 @@ func (s *shim) gpgPublicKeys() []map[string]string {
 	}}
 }
 
-// assetSHA256 computes (once, then caches) the SHA256 hex digest of a Gitea
-// asset by streaming it through the shim's own authenticated client.
-func (s *shim) assetSHA256(ctx context.Context, asset *giteaAsset) string {
+// sumsDigest returns the zip's SHA256 hex digest as declared in the SIGNED
+// SHA256SUMS document — the source of truth by definition (it must agree
+// with what OpenTofu's archive authentication computes). Parsing the signed
+// document avoids a second asset fetch and cannot drift from it. The result
+// is cached per version tag + asset name.
+func (s *shim) sumsDigest(ctx context.Context, entry *versionEntry, platform *platformAsset) string {
+	if platform.Zip == nil || entry.SHASums == nil {
+		return ""
+	}
 	s.shaMu.Lock()
 	defer s.shaMu.Unlock()
-	if cached, ok := s.shaCache[asset.Name]; ok {
+	key := entry.Tag + "/" + platform.Zip.Name
+	if cached, ok := s.shaCache[key]; ok {
 		return cached
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.BrowserDownloadURL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.SHASums.BrowserDownloadURL, nil)
 	if err != nil {
 		return ""
 	}
-	if s.config.GiteaToken != "" {
-		request.Header.Set("Authorization", "token "+s.config.GiteaToken)
+	if header := s.config.authHeader(); header != "" {
+		request.Header.Set("Authorization", header)
 	}
 	response, err := s.client.Do(request)
 	if err != nil {
 		return ""
 	}
 	defer response.Body.Close()
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, response.Body); err != nil {
+	if response.StatusCode != http.StatusOK {
 		return ""
 	}
-	digest := hex.EncodeToString(hasher.Sum(nil))
-	s.shaCache[asset.Name] = digest
+	document, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return ""
+	}
+	digest := ""
+	for _, line := range strings.Split(string(document), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 2 && fields[1] == platform.Zip.Name {
+			digest = fields[0]
+			break
+		}
+	}
+	s.shaCache[key] = digest
 	return digest
 }
 
