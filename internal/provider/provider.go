@@ -147,10 +147,11 @@ func (p *OpenshipProvider) DataSources(_ context.Context) []func() datasource.Da
 	}
 }
 
-// Resources returns the provider's managed resources. The service resource
-// lands with the deployment MVP (plan §9 Phase 3); domains are follow-up.
+// Resources returns the provider's managed resources. Domains are follow-up
+// (plan §8).
 func (p *OpenshipProvider) Resources(_ context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		NewProjectResource,
+		NewServiceResource,
 	}
 }

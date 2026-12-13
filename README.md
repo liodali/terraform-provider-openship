@@ -9,7 +9,7 @@ public API. Openship continues to execute deployments, operate containers, and
 manage routing and TLS. The runtime and distribution target is **OpenTofu**
 (`tofu`); no HashiCorp Terraform CLI or Registry is required.
 
-## Implemented (Phase 2 foundation)
+## Implemented
 
 - Provider configuration: `endpoint`, `organization_id`, `token` (or
   `OPENSHIP_TOKEN` in the runner environment).
@@ -17,10 +17,12 @@ manage routing and TLS. The runtime and distribution target is **OpenTofu**
 - `openship_project` — idempotent create (`POST /projects/ensure`), patch-only
   updates, guarded delete (refuses unmanaged children, never wipes volumes),
   import, and plan-time refusal of destination changes.
+- `openship_service` — prebuilt-image services with scoped deployment
+  admission (`serviceIds`), readiness gating, durable-status polling, masked-
+  aware per-key environment ownership, `project_id/service_id` import, and
+  reconcile-on-`DEPLOYMENT_IN_PROGRESS` (siblings carry forward untouched).
 
-The `openship_service` resource (image deploys, readiness, scoped
-`serviceIds` admission) is the deployment MVP (plan §9 Phase 3). Domains are
-follow-up.
+Domains are follow-up (plan §8).
 
 ## Design rules baked in (see the findings document)
 

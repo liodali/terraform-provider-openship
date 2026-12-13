@@ -178,7 +178,7 @@ type envelope[T any] struct {
 // (organization-scope support) before running operations.
 type HealthResult struct {
 	SDK struct {
-		Protocol              int  `json:"protocol"`
+		Protocol               int  `json:"protocol"`
 		FixedOrganizationScope bool `json:"fixedOrganizationScope"`
 	} `json:"sdk"`
 }
@@ -289,9 +289,9 @@ func (c *Client) UpdateProject(ctx context.Context, id string, body UpdateProjec
 
 // RemoveProjectResult is the DELETE /projects/:id response.
 type RemoveProjectResult struct {
-	OK      bool           `json:"ok"`
-	Message string         `json:"message"`
-	Steps   []RemoveStep   `json:"steps"`
+	OK      bool         `json:"ok"`
+	Message string       `json:"message"`
+	Steps   []RemoveStep `json:"steps"`
 }
 
 // RemoveStep is one teardown step the server performed or refused.
@@ -312,26 +312,114 @@ func (c *Client) DeleteProject(ctx context.Context, id string) (*RemoveProjectRe
 	return &result, nil
 }
 
-// ─── Services (read-only in this scaffold) ───────────────────────────────────
+// ─── Services ────────────────────────────────────────────────────────────────
 
-// ServiceSummary is one service row as returned by the project's service list.
-type ServiceSummary struct {
-	ID    string  `json:"id"`
-	Name  string  `json:"name"`
-	Image *string `json:"image"`
-}
-
-// ListProjectServices returns the project's service rows. The project Delete
-// pre-check uses it to refuse destroying a project that still has services
-// OpenTofu does not manage (findings Q6 gap; plan §7 delete rules).
-func (c *Client) ListProjectServices(ctx context.Context, projectID string) ([]ServiceSummary, error) {
+// ListProjectServices returns the project's service rows (full contract
+// shape, so Create can detect a name collision from the same read the
+// dashboard uses). The project Delete pre-check uses it to refuse destroying
+// a project that still has services OpenTofu does not manage (findings Q6).
+func (c *Client) ListProjectServices(ctx context.Context, projectID string) ([]Service, error) {
 	var wrapped struct {
-		Services []ServiceSummary `json:"services"`
+		Services []Service `json:"services"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(projectID)+"/services", nil, &wrapped); err != nil {
 		return nil, err
 	}
 	return wrapped.Services, nil
+}
+
+// ─── Services ────────────────────────────────────────────────────────────────
+
+// Service is the subset of the service contract this provider owns. Both
+// compose services and monorepo sub-apps share this row (discriminated by
+// kind); an image-backed OpenTofu service is a compose-kind row whose image
+// is the deployable artifact.
+type Service struct {
+	ID          string            `json:"id"`
+	ProjectID   string            `json:"projectId"`
+	Kind        string            `json:"kind"`
+	Name        string            `json:"name"`
+	Image       *string           `json:"image"`
+	Ports       []*string         `json:"ports"`
+	Command     *string           `json:"command"`
+	CommandArgv []*string         `json:"commandArgv"`
+	Environment map[string]string `json:"environment"`
+	Enabled     bool              `json:"enabled"`
+	Advanced    map[string]any    `json:"advanced"`
+}
+
+// CreateServiceBody is the POST /projects/:projectId/services payload.
+// Only fields the provider owns are ever sent (additionalProperties: false
+// upstream rejects the rest). exposed is pinned false: routing/domains are a
+// separately scoped follow-up (plan §8).
+type CreateServiceBody struct {
+	Name        string            `json:"name"`
+	Image       string            `json:"image"`
+	Ports       []string          `json:"ports,omitempty"`
+	Command     *string           `json:"command,omitempty"`
+	CommandArgv []string          `json:"commandArgv,omitempty"`
+	Environment map[string]string `json:"environment,omitempty"`
+	Advanced    map[string]any    `json:"advanced,omitempty"`
+	Exposed     bool              `json:"exposed"`
+}
+
+// serviceEnvelope mirrors the service routes' { service: ... } response
+// wrapping (unlike projects/servers, which wrap in data).
+type serviceEnvelope struct {
+	Service Service `json:"service"`
+}
+
+// CreateService persists a service row. It never deploys by itself
+// (findings Q2: config writes never deploy).
+func (c *Client) CreateService(ctx context.Context, projectID string, body CreateServiceBody) (*Service, error) {
+	var wrapped serviceEnvelope
+	if err := c.do(ctx, http.MethodPost, "/projects/"+url.PathEscape(projectID)+"/services", body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Service, nil
+}
+
+// GetService reads one service row. 404 maps to ErrNotFound.
+func (c *Client) GetService(ctx context.Context, projectID, id string) (*Service, error) {
+	var wrapped serviceEnvelope
+	path := "/projects/" + url.PathEscape(projectID) + "/services/" + url.PathEscape(id)
+	if err := c.do(ctx, http.MethodGet, path, nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Service, nil
+}
+
+// UpdateServiceBody is the PATCH /services/:sid payload — every field
+// optional, merged per field upstream. environment is special: MERGED onto
+// the stored map (a key mapped to null removes exactly that key), so the
+// provider can delete only the keys it owns (findings Q6/§4).
+type UpdateServiceBody struct {
+	Name        *string            `json:"name,omitempty"`
+	Image       *string            `json:"image,omitempty"`
+	Ports       []string           `json:"ports,omitempty"`
+	Command     *string            `json:"command,omitempty"`
+	CommandArgv []string           `json:"commandArgv,omitempty"`
+	Environment map[string]*string `json:"environment,omitempty"`
+	Advanced    map[string]any     `json:"advanced,omitempty"`
+}
+
+// UpdateService patches only OpenTofu-owned fields. Note ports/commandArgv
+// cannot be cleared to null by omitting them — send an empty array to clear.
+func (c *Client) UpdateService(ctx context.Context, projectID, id string, body UpdateServiceBody) (*Service, error) {
+	var wrapped serviceEnvelope
+	path := "/projects/" + url.PathEscape(projectID) + "/services/" + url.PathEscape(id)
+	if err := c.do(ctx, http.MethodPatch, path, body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Service, nil
+}
+
+// DeleteService removes the service. Upstream tears down the service's
+// container, image artifact, and routes; persistent volumes are NOT removed
+// (findings Q6). It refuses while a project deletion holds the fence.
+func (c *Client) DeleteService(ctx context.Context, projectID, id string) error {
+	path := "/projects/" + url.PathEscape(projectID) + "/services/" + url.PathEscape(id)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 // ─── Deployments (read-only in this scaffold) ────────────────────────────────
@@ -366,4 +454,89 @@ func (c *Client) ListProjectDeployments(ctx context.Context, projectID string) (
 		return nil, err
 	}
 	return &page, nil
+}
+
+// CreateDeploymentBody is POST /deployments — the authoritative deployment
+// admission operation (findings Q2). serviceIds scopes the rollout: every
+// other service carries forward on its existing container, untouched.
+type CreateDeploymentBody struct {
+	ProjectID  string   `json:"projectId"`
+	ServiceIDs []string `json:"serviceIds,omitempty"`
+}
+
+// CreateDeploymentResult is the 202 response. skipped=true means the server
+// returned an existing deployment instead of admitting a new one (dedupe
+// paths only; manual callers normally get a fresh deployment).
+type CreateDeploymentResult struct {
+	DeploymentID string `json:"deployment_id"`
+	ProjectID    string `json:"project_id"`
+	Skipped      bool   `json:"skipped"`
+}
+
+// CreateDeployment admits a scoped deployment. It returns 202 with a durable
+// deployment_id — the recovery handle if the provider crashes before saving
+// state (findings Q5).
+func (c *Client) CreateDeployment(ctx context.Context, body CreateDeploymentBody) (*CreateDeploymentResult, error) {
+	var wrapped envelope[CreateDeploymentResult]
+	if err := c.do(ctx, http.MethodPost, "/deployments", body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+// DeploymentBuildStatus is GET /deployments/:id/build — DB-first when no
+// live session exists, so any fresh process can poll a deployment created by
+// a previous process. deploymentStatus is the persisted status enum.
+type DeploymentBuildStatus struct {
+	Success             bool           `json:"success"`
+	DeploymentID        string         `json:"deployment_id"`
+	ProjectID           string         `json:"project_id"`
+	Status              string         `json:"status"`
+	DeploymentStatus    string         `json:"deploymentStatus"`
+	IsActive            bool           `json:"is_active"`
+	CompletionPending   bool           `json:"completionPending"`
+	CancellationPending bool           `json:"cancellationPending"`
+	DecisionPending     bool           `json:"decisionPending"`
+	PendingPrompt       *PendingPrompt `json:"pendingPrompt"`
+}
+
+// PendingPrompt is a build gate awaiting an operator decision. The provider
+// surfaces it as an error and never auto-responds.
+type PendingPrompt struct {
+	PromptID  string `json:"promptId"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// TerminalDeploymentStatuses are the deployment states a poller can stop on.
+func TerminalDeploymentStatuses() map[string]bool {
+	return map[string]bool{
+		"ready":           true,
+		"failed":          true,
+		"cancelled":       true,
+		"partial_failure": true,
+		"action_required": true,
+		"rejected":        true,
+		"no_changes":      true,
+	}
+}
+
+// GetDeploymentBuild polls the live-or-persisted deployment status.
+func (c *Client) GetDeploymentBuild(ctx context.Context, id string) (*DeploymentBuildStatus, error) {
+	var status DeploymentBuildStatus
+	if err := c.do(ctx, http.MethodGet, "/deployments/"+url.PathEscape(id)+"/build", nil, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+// GetDeployment fetches the durable deployment record (errorMessage,
+// errorCode, timestamps) used to explain failures in diagnostics.
+func (c *Client) GetDeployment(ctx context.Context, id string) (*Deployment, error) {
+	var wrapped envelope[Deployment]
+	if err := c.do(ctx, http.MethodGet, "/deployments/"+url.PathEscape(id), nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
 }

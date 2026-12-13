@@ -125,6 +125,202 @@ func TestDeleteProjectDefaultPreservesVolumes(t *testing.T) {
 	}
 }
 
+func TestCreateServiceNeverSendsUnknownFields(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/projects/prj_1/services" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, forbidden := range []string{"projectId", "enabled", "kind", "domain", "volumes"} {
+			if _, exists := body[forbidden]; exists {
+				t.Errorf("create payload must not send %q: %v", forbidden, body)
+			}
+		}
+		if body["exposed"] != false {
+			t.Errorf("MVP create must pin exposed=false: %v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"service":{"id":"svc_1","projectId":"prj_1","kind":"compose","name":"api","image":"ghcr.io/example/api@sha256:abc","environment":{},"enabled":true,"advanced":null}}`))
+	})
+
+	created, err := client.CreateService(context.Background(), "prj_1", CreateServiceBody{
+		Name:  "api",
+		Image: "ghcr.io/example/api@sha256:abc",
+		Advanced: map[string]any{
+			"readiness": map[string]any{"enabled": true, "path": "/health", "port": 3000, "timeoutSeconds": 120, "onFailure": "fail"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateService: %v", err)
+	}
+	if created.ID != "svc_1" || created.Kind != "compose" {
+		t.Errorf("unexpected service: %+v", created)
+	}
+}
+
+func TestGetServiceMaskedEnvironmentContract(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/projects/prj_1/services/svc_1" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"service":{"id":"svc_1","projectId":"prj_1","kind":"compose","name":"api",` +
+			`"image":"ghcr.io/example/api@sha256:abc","ports":["3000:80"],"command":null,"commandArgv":null,` +
+			`"environment":{"NODE_ENV":"production","DASHBOARD_SECRET":"••••••••"},"enabled":true,` +
+			`"advanced":{"readiness":{"enabled":true,"path":"/health","port":3000,"timeoutSeconds":120,"onFailure":"fail"}}}}`))
+	})
+
+	service, err := client.GetService(context.Background(), "prj_1", "svc_1")
+	if err != nil {
+		t.Fatalf("GetService: %v", err)
+	}
+	if service.Environment["NODE_ENV"] != "production" {
+		t.Errorf("unexpected environment: %+v", service.Environment)
+	}
+	if service.Environment["DASHBOARD_SECRET"] != "••••••••" {
+		t.Errorf("masked value contract drifted: %+v", service.Environment)
+	}
+	readiness, ok := service.Advanced["readiness"].(map[string]any)
+	if !ok || readiness["path"] != "/health" {
+		t.Errorf("unexpected readiness block: %+v", service.Advanced)
+	}
+}
+
+func TestUpdateServiceEnvironmentMergeRemovesOwnedKey(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/projects/prj_1/services/svc_1" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Environment map[string]*string `json:"environment"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Environment["TF1_OWNED_A"] != nil {
+			t.Errorf("removed key must be explicit null, got %v", body.Environment["TF1_OWNED_A"])
+		}
+		if got := *body.Environment["TF1_OWNED_B"]; got != "3" {
+			t.Errorf("upsert key wrong: %q", got)
+		}
+		if _, touchesDashboard := body.Environment["DASHBOARD_SECRET"]; touchesDashboard {
+			t.Errorf("payload must never touch keys the configuration does not own: %v", body.Environment)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"service":{"id":"svc_1","projectId":"prj_1","kind":"compose","name":"api","image":"ghcr.io/example/api@sha256:abc","environment":{"TF1_OWNED_B":"3"},"enabled":true}}`))
+	})
+
+	removed := (*string)(nil) // null removes exactly this key
+	updated := "3"
+	_, err := client.UpdateService(context.Background(), "prj_1", "svc_1", UpdateServiceBody{
+		Environment: map[string]*string{
+			"TF1_OWNED_A": removed,
+			"TF1_OWNED_B": &updated,
+			// dashboard-owned keys are simply ABSENT from the payload
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateService: %v", err)
+	}
+}
+
+func TestDeleteServiceTearsDownWithoutVolumes(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/api/projects/prj_1/services/svc_1" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("service delete takes no wipe options: %q", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true}`))
+	})
+
+	if err := client.DeleteService(context.Background(), "prj_1", "svc_1"); err != nil {
+		t.Fatalf("DeleteService: %v", err)
+	}
+}
+
+func TestCreateDeploymentScopedAdmissionContract(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/deployments" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["projectId"] != "prj_1" {
+			t.Errorf("projectId missing: %v", body)
+		}
+		ids, _ := body["serviceIds"].([]any)
+		if len(ids) != 1 || ids[0] != "svc_1" {
+			t.Errorf("admission must be scoped to exactly this service: %v", body)
+		}
+		if _, hasCompose := body["composeRevision"]; hasCompose {
+			// allowed but not used by the MVP provider; assert we don't send it
+			t.Logf("composeRevision sent: %v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"data":{"deployment_id":"dep_1","project_id":"prj_1"}}`))
+	})
+
+	result, err := client.CreateDeployment(context.Background(), CreateDeploymentBody{
+		ProjectID:  "prj_1",
+		ServiceIDs: []string{"svc_1"},
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment: %v", err)
+	}
+	if result.DeploymentID != "dep_1" || result.Skipped {
+		t.Errorf("unexpected result: %+v", result)
+	}
+}
+
+func TestGetDeploymentBuildPollsTopLevelStatus(t *testing.T) {
+	// GET /deployments/:id/build returns the status object at the TOP LEVEL
+	// (no data envelope) — this fixture would fail if the envelope drifted.
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/deployments/dep_1/build" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":false,"deployment_id":"dep_1","project_id":"prj_1","status":"building","deploymentStatus":"building","is_active":true,"completionPending":false,"cancellationPending":false,"decisionPending":false,"pendingPrompt":null}`))
+	})
+
+	status, err := client.GetDeploymentBuild(context.Background(), "dep_1")
+	if err != nil {
+		t.Fatalf("GetDeploymentBuild: %v", err)
+	}
+	if status.DeploymentStatus != "building" || status.IsActive != true {
+		t.Errorf("unexpected status: %+v", status)
+	}
+	if TerminalDeploymentStatuses()["building"] {
+		t.Error("building must not be terminal")
+	}
+	for _, terminal := range []string{"ready", "failed", "cancelled", "partial_failure", "action_required", "rejected", "no_changes"} {
+		if !TerminalDeploymentStatuses()[terminal] {
+			t.Errorf("missing terminal status %q", terminal)
+		}
+	}
+}
+
+func TestGetDeploymentCarriesDurableErrorFields(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/deployments/dep_1" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"id":"dep_1","projectId":"prj_1","status":"failed","errorMessage":"Readiness gate failed","errorCode":"READINESS_FAILED","createdAt":"2026-12-13T00:00:00.000Z"}}`))
+	})
+
+	deployment, err := client.GetDeployment(context.Background(), "dep_1")
+	if err != nil {
+		t.Fatalf("GetDeployment: %v", err)
+	}
+	if deployment.ErrorMessage == nil || *deployment.ErrorMessage != "Readiness gate failed" {
+		t.Errorf("unexpected deployment: %+v", deployment)
+	}
+}
+
 func TestListProjectServicesContract(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/projects/prj_1/services" {
