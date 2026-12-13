@@ -1,0 +1,34 @@
+# Private provider registry for the Openship OpenTofu provider.
+# Deploy on the same host/network as your Openship instance; put
+# tofu.internal.example behind your existing TLS proxy pointing at :8080.
+#
+# Requires:
+#  - a Gitea token with repo read access (Settings | Applications):
+#      echo "your-gitea-token" | docker secret ... or paste below
+#  - the armored public GPG key used to sign releases (see docs/registry-shim.md)
+#
+# The provider repository must exist on Gitea:
+#   https://gitea.internal.example/liodali/terraform-provider-openship
+# and carry goreleaser release artifacts (zip + SHA256SUMS + .sig).
+services:
+  tofu-registry:
+    image: ghcr.io/liodali/terraform-provider-openship-registry:latest # built from this repo's Dockerfile
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # proxy tofu.internal.example → this port
+    environment:
+      GITEA_URL: https://gitea.internal.example
+      GITEA_TOKEN: ${GITEA_TOKEN}          # from .env — never committed
+      GITEA_OWNER: liodali
+      GITEA_REPO: terraform-provider-openship
+      GPG_PUBLIC_KEY_FILE: /secrets/provider-releases.pub.asc
+    volumes:
+      - ./secrets/provider-releases.pub.asc:/secrets/provider-releases.pub.asc:ro
+    command:
+      - --addr
+      - 0.0.0.0:8080
+      - --external-url
+      - https://tofu.internal.example

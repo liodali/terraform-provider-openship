@@ -16,3 +16,7 @@ dist/
 # Machine-local OpenTofu dev-override config (plan §9 Phase 4: registry later)
 openship-dev.tofurc
 .terraform/
+
+# Shim deployment secrets (GPG pub key copy, Gitea token)
+deploy/secrets/
+deploy/.env

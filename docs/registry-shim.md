@@ -1,13 +1,20 @@
 # Private provider registry (`registry-shim`)
 
-The shim turns this repository's **Gitea releases** into a private OpenTofu
-provider registry, so the provider can be distributed inside your own
-infrastructure — addressed as `<external-host>/<namespace>/openship` — without
-publishing to any public registry. It implements the OpenTofu
+The shim turns **our Gitea releases** into a private OpenTofu provider
+registry, so the provider is distributed inside our own infrastructure —
+addressed as `tofu.internal.example/liodali/openship` — without publishing to
+any public registry. It implements the OpenTofu
 [provider registry protocol](https://opentofu.org/docs/internals/provider-registry-protocol/)
 including the OpenTofu-specific extensions (`shasum` metadata,
 `signing_keys.gpg_public_keys`, mandatory signature verification for
 non-default registries).
+
+**Yes — the release artifacts in the Gitea repository ARE the deployment
+store.** The zips, SHA256SUMS, and signatures live in the Gitea release; the
+shim only translates between tofu's protocol and those artifacts. It is the
+single extra piece because Gitea does not implement the provider registry
+protocol natively (it has module + state registries; providers are a
+different protocol).
 
 It is a single static Go binary with no runtime dependencies; deploy it next
 to your Openship instance.
@@ -30,34 +37,45 @@ tofu init ──HTTPS──▶ registry-shim ──Gitea API──▶ Gitea rele
 
 ## Release prerequisites
 
-1. **Sign releases**: create an RSA GPG key for the provider, then either
-   - run `goreleaser release` locally with `GPG_FINGERPRINT=<key-id>` set, or
-   - put `GPG_PRIVATE_KEY` + `PASSPHRASE` into GitHub Actions secrets
-     (the `signs` block in `.goreleaser.yml` signs the SHA256SUMS).
-2. Upload the release artifacts to Gitea (a Gitea Action mirroring the GitHub
-   release, or `tea release create`).
-3. Keep the armored **public** key available to the shim (a file or secret).
+1. **Repo on Gitea**: create `liodali/terraform-provider-openship` on
+   `https://gitea.internal.example/` (private is fine) and push the source
+   (GitHub stays the public source mirror; tags go to both).
+2. **GPG key** (RSA, per registry conventions):
+   ```sh
+   gpg --quick-gen-key "Openship Releases <you@internal.example>" rsa4096 sign never
+   gpg --armor --export "<key-id>" > provider-releases.pub.asc
+   ```
+   Public key → the shim (below). Private key → release machine or CI
+   secrets (`GPG_PRIVATE_KEY` + `PASSPHRASE`); never anywhere else.
+3. **Gitea API token**: Gitea | Settings | Applications | Generate New Token
+   (repo read; needed both for goreleaser publishing and the shim).
+4. **Publish a release**: goreleaser uploads the signed artifacts straight to
+   the Gitea release (`.goreleaser.yml` already points at our instance):
+   ```sh
+   export GITEA_TOKEN=<token> GPG_FINGERPRINT=<signing-key-id>
+   git tag v0.1.0 && git push origin v0.1.0    # also push to Gitea remote
+   mise exec -- goreleaser release --clean
+   ```
 
 ## Deployment (next to your Openship instance)
 
-```sh
-# From a machine with the release key, or wherever the artifacts live:
-go build -o registry-shim ./cmd/registry-shim
+`deploy/tofu-registry.compose.yml` is ready for our instance — Gitea
+`https://gitea.internal.example`, provider repo
+`liodali/terraform-provider-openship`, external hostname
+`tofu.internal.example` (terminate TLS at your existing proxy; the shim speaks
+plain HTTP behind it):
 
-GITEA_URL=https://git.internal.example \
-GITEA_TOKEN=<read:package token> \
-GITEA_OWNER=liodali \
-GITEA_REPO=terraform-provider-openship \
-./registry-shim \
-  --addr 127.0.0.1:8080 \
-  --external-url https://tofu.internal.example \
-  --tls-cert /path/tls.crt --tls-key /path/tls.key \
-  --gpg-public-key /path/pub.asc
+```sh
+mkdir -p secrets && cp provider-releases.pub.asc secrets/
+echo "GITEA_TOKEN=<token>" > .env   # gitignored
+docker compose -f deploy/tofu-registry.compose.yml up -d
 ```
 
-- `--external-url` must be what clients type (behind a reverse proxy that
-  terminates TLS, omit `--tls-cert/--tls-key` and set the external URL).
-- OpenTofu requires HTTPS for registry discovery on any non-localhost host.
+Then proxy `tofu.internal.example` → `127.0.0.1:8080`. OpenTofu requires
+HTTPS for registry discovery on any non-localhost host — your existing
+`*.internal.example` certificate covers it. (For a deployment WITHOUT a
+reverse proxy, the shim can serve TLS itself: mount a cert/key and pass
+`--tls-cert/--tls-key`.)
 
 Or with Docker (build the image from this repo): run the container on the
 same network as your Openship deployment and proxy `tofu.internal.example`
@@ -82,17 +100,10 @@ provider "openship" {
 }
 ```
 
-First-time trust (per machine): import the release public key into the CLI
-config
-
-```hcl
-# ~/.tofurc (or TF_CLI_CONFIG_FILE)
-credentials "tofu.internal.example" { token = "unused" }
-```
-
-is not required — signature verification uses the key served by the shim;
-what users must trust is **your TLS certificate** for `tofu.internal.example`
-(and the shim itself), which is the same trust model as any internal tool.
+No Gitea token is needed on user machines: signature verification uses the
+public key the shim serves, and binaries stream through the shim. What users
+must trust is **your TLS certificate** for `tofu.internal.example` — the same
+trust model as any internal tool behind your proxy.
 
 ## Verified behavior
 

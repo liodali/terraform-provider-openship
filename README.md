@@ -75,6 +75,16 @@ banner is not OpenTofu**, builds the provider locally, and generates a
 dev-override CLI config so no registry install is ever attempted. Without
 `TF_ACC`, everything skips.
 
+# Private provider registry for our instance
+
+The registry story: releases publish to **`gitea.internal.example`**
+(goreleaser, `GITEA_TOKEN`), and `cmd/registry-shim` serves them to OpenTofu
+as `tofu.internal.example/liodali/openship`. Deployment runbook:
+`docs/registry-shim.md` (compose file: `deploy/tofu-registry.compose.yml`).
+
+The public GitHub repository is the source mirror; no public registry is
+involved.
+
 ## License
 
 MPL-2.0 (matching terraform-plugin-framework; see plan §6 licensing notes).
