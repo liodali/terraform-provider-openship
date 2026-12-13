@@ -20,3 +20,4 @@ openship-dev.tofurc
 # Shim deployment secrets (GPG pub key copy, Gitea token)
 deploy/secrets/
 deploy/.env
+deploy/ansible/inventory.ini

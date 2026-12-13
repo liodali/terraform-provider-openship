@@ -60,7 +60,7 @@ docker compose -f deploy/tofu-registry.compose.yml up -d --build
 
 Then proxy `tofu.internal.example` → `127.0.0.1:8080`. OpenTofu requires
 HTTPS for registry discovery on any non-localhost host — your existing
-`*.internal.example` certificate covers it. (For a deployment WITHOUT a
+`*.<your-domain>` certificate covers it. (For a deployment WITHOUT a
 reverse proxy, the shim can serve TLS itself: mount a cert/key and pass
 `--tls-cert/--tls-key`.)
 
@@ -76,11 +76,11 @@ the discovery document.
 Create the job once via the Jenkins CLI:
 
 ```sh
-curl -sO https://jenkins.internal.example/jnlpJars/jenkins-cli.jar
-java -jar jenkins-cli.jar -s https://jenkins.internal.example/ \
+curl -sO https://<jenkins-host>/jnlpJars/jenkins-cli.jar
+java -jar jenkins-cli.jar -s https://<jenkins-host>/ \
   -auth <jenkins-user>:<api-token> \
   create-job openship-tofu-registry < deploy/jenkins/job.xml
-java -jar jenkins-cli.jar -s https://jenkins.internal.example/ \
+java -jar jenkins-cli.jar -s https://<jenkins-host>/ \
   -auth <jenkins-user>:<api-token> \
   build openship-tofu-registry
 ```
@@ -121,7 +121,7 @@ terraform {
 }
 
 provider "openship" {
-  endpoint        = "https://openship.internal.example"
+  endpoint        = "https://openship.<your-domain>"
   organization_id = var.openship_organization_id
   # token via OPENSHIP_TOKEN
 }

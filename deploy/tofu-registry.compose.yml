@@ -19,9 +19,9 @@ services:
       - "127.0.0.1:8080:8080"   # proxy tofu.internal.example → this port
     environment:
       FORGE: github              # artifacts come from GitHub releases
-      # FORGE_TOKEN: ${GITHUB_TOKEN}  # optional: only for API rate limits
-      FORGE_OWNER: liodali
-      FORGE_REPO: terraform-provider-openship
+      # FORGE_TOKEN: ${FORGE_TOKEN}  # optional: only for API rate limits
+      FORGE_OWNER: ${FORGE_OWNER:?set in .env}
+      FORGE_REPO: ${FORGE_REPO:?set in .env}
       GPG_PUBLIC_KEY_FILE: /secrets/provider-releases.pub.asc
     volumes:
       - ./secrets/provider-releases.pub.asc:/secrets/provider-releases.pub.asc:ro
@@ -29,4 +29,4 @@ services:
       - --addr
       - 0.0.0.0:8080
       - --external-url
-      - https://tofu.internal.example
+      - ${TOFU_EXTERNAL_URL:?set in .env}   # e.g. https://tofu.<your-domain>
