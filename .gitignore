@@ -12,3 +12,7 @@ override.tf.json
 tofu.rc
 /terraform-provider-openship
 dist/
+
+# Machine-local OpenTofu dev-override config (plan §9 Phase 4: registry later)
+openship-dev.tofurc
+.terraform/

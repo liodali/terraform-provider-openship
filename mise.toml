@@ -1,0 +1,4 @@
+# Pinned tools for this repository. `mise install` after cloning restores them.
+[tools]
+# minimum supported release is 1.11 (ephemeral/write-only); see plan §6
+opentofu = "1.13.11"

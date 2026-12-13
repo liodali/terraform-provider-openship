@@ -15,6 +15,18 @@
 #
 # With dev_overrides set, `tofu init` is unnecessary; plan/apply run the local binary.
 
+terraform {
+  required_version = ">= 1.11.0, < 2.0.0"
+
+  required_providers {
+    openship = {
+      source = "registry.opentofu.org/liodali/openship" # proposed; not published yet
+      # With the gitignored openship-dev.tofurc dev override, `tofu init`
+      # is unnecessary and plan/apply run the locally built binary.
+    }
+  }
+}
+
 variable "production_server_id" {
   type = string
 }

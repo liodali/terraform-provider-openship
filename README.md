@@ -35,16 +35,20 @@ follow-up.
 
 ## Development
 
+This repo pins its toolchain with mise (including the OpenTofu CLI):
+
 ```sh
+mise install                # restores pinned tools (opentofu)
 go build ./... && go vet ./... && go test ./...
 ```
 
 Run against a disposable instance with OpenTofu development overrides:
 
 ```sh
-go build -o terraform-provider-openship .
+go build -o terraform-provider-openship .   # the path openship-dev.tofurc expects
 export TF_CLI_CONFIG_FILE=$PWD/openship-dev.tofurc
-# openship-dev.tofurc: dev_overrides for registry.opentofu.org/liodali/openship
+# (openship-dev.tofurc is gitignored; see examples/existing-server/main.tf
+#  for its contents. `tofu init` is unnecessary with dev_overrides.)
 ```
 
 The live validation harness for the API contract lives in the openship
