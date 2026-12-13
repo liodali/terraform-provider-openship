@@ -3,7 +3,10 @@
 # release signing key and registry namespace are confirmed.
 version: 2
 
-project_name: openship
+# Must match the registry artifact conventions:
+#   terraform-provider-openship_<ver>_<os>_<arch>.zip
+#   terraform-provider-openship_<ver>_SHA256SUMS(.sig)
+project_name: terraform-provider-openship
 
 builds:
   - id: openship
@@ -23,6 +26,21 @@ builds:
 archives:
   - formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+# Release builds are expected to be GPG-signed (goreleaser produces the
+# SHA256SUMS + detached signature the shim serves; see docs/registry-shim.md).
+# The signing key id comes from the GPG_FINGERPRINT env var, which is only
+# set on release machines.
+signs:
+  - artifacts: checksum
+    args:
+      - --batch
+      - --local-user
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - --output
+      - "${signature}"
+      - --detach-sign
+      - "${artifact}"
 
 checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
