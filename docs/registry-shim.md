@@ -64,6 +64,46 @@ HTTPS for registry discovery on any non-localhost host — your existing
 reverse proxy, the shim can serve TLS itself: mount a cert/key and pass
 `--tls-cert/--tls-key`.)
 
+## CI/CD (Jenkins)
+
+The repo ships two interchangeable deploy paths — pick one:
+
+**Option 1 — Jenkins pipeline** (`Jenkinsfile` + `deploy/jenkins/job.xml`):
+builds the shim image, pushes it to the Gitea container registry, then
+SSH-deploys to the VPS (`docker compose pull && up -d`) and health-checks
+the discovery document.
+
+Create the job once via the Jenkins CLI:
+
+```sh
+curl -sO https://jenkins.internal.example/jnlpJars/jenkins-cli.jar
+java -jar jenkins-cli.jar -s https://jenkins.internal.example/ \
+  -auth <jenkins-user>:<api-token> \
+  create-job openship-tofu-registry < deploy/jenkins/job.xml
+java -jar jenkins-cli.jar -s https://jenkins.internal.example/ \
+  -auth <jenkins-user>:<api-token> \
+  build openship-tofu-registry
+```
+
+Required Jenkins credentials (Manage Jenkins | Credentials):
+`gitea-registry` (user/pass for the Gitea container registry), `vps-ssh`
+(SSH key for the VPS deploy user), `gpg-public-key` (secret file: the
+armored public key). The job polls `main` every 15 minutes; add a GitHub
+webhook for instant deploys.
+
+**Option 2 — Ansible** (`deploy/ansible/deploy.yml`): idempotent config
+management if you prefer running the deploy from a Jenkins Ansible step or
+manually:
+
+```sh
+ansible-playbook -i deploy/ansible/inventory.ini deploy/ansible/deploy.yml \
+  --extra-vars @deploy/ansible/vault.yml   # gitea_token + gpg_public_key (vaulted)
+```
+
+Day-to-day you never touch either: the shim only needs a redeploy when its
+code or the signing key changes — new provider versions are discovered
+automatically from GitHub releases.
+
 Or with Docker (build the image from this repo): run the container on the
 same network as your Openship deployment and proxy `tofu.internal.example`
 to it.
