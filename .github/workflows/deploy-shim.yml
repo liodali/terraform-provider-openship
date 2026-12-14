@@ -21,6 +21,13 @@ concurrency:
 
 jobs:
   build-push:
+    # Skip forks: this workflow deploys real infrastructure and must never run
+    # from a forked copy. (workflow_dispatch/push also require write access, so
+    # forks cannot trigger it in the first place — this is defense in depth.)
+    # Runs in the `production` environment so the JENKINS_* secrets can be
+    # scoped to it.
+    if: github.repository == 'liodali/terraform-provider-openship'
+    environment: production
     runs-on: ubuntu-latest
     env:
       # Optional: set these repository secrets to trigger the Jenkins deploy;

@@ -1,0 +1,45 @@
+# Signs and publishes provider releases to GitHub releases (production).
+# Triggered by pushing a tag (v1.2.3). The registry shim discovers new
+# versions automatically — no shim redeploy needed.
+#
+# Runs in the `production` GitHub environment: GPG_PRIVATE_KEY and
+# GPG_FINGERPRINT live as environment secrets there, scoped to this workflow
+# only. GPG_FINGERPRINT is the release signing key
+# (goreleaser signs SHA256SUMS with it; the shim serves the public key so
+# tofu can verify).
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Never run from forks.
+    if: github.repository == 'liodali/terraform-provider-openship'
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Import release signing key
+        run: printf '%s' "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
+
+      - name: Release (goreleaser: build, sign, publish)
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_FINGERPRINT: ${{ secrets.GPG_FINGERPRINT }}

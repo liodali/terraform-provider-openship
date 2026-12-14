@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   acceptance:
+    # Skip forks: workflows never run from forked copies of this repository.
+    if: github.repository == 'liodali/terraform-provider-openship'
     runs-on: ubuntu-latest
     env:
       TF_ACC: "1"
