@@ -36,7 +36,7 @@ jobs:
       - name: Import release signing key
         run: printf '%s' "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
 
-      - name: Release (goreleaser: build, sign, publish)
+      - name: Release (goreleaser build, sign, publish)
         uses: goreleaser/goreleaser-action@v6
         with:
           args: release --clean
