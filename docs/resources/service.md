@@ -72,6 +72,11 @@ resource "openship_service" "api" {
 Import by the `project_id/service_id` identifier. Importing never deploys;
 align the configuration afterwards and review the first plan.
 
+The API masks environment values on read, so an imported service starts with
+an empty `environment` in state. The first plan after an import therefore
+re-applies the keys declared in configuration (a no-op upstream when the
+values match); anything set outside OpenTofu stays untouched.
+
 ```sh
 tofu import openship_service.api prj_example/svc_example
 ```

@@ -27,7 +27,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 
 func TestGetServerContract(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/servers/srv_1" {
+		if r.URL.Path != "/api/system/servers/srv_1" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
@@ -40,7 +40,8 @@ func TestGetServerContract(t *testing.T) {
 			t.Errorf("X-Openship-Scope = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"id":"srv_1","name":"prod","isLocal":false,"sshHost":"prod.example","createdAt":"2026-12-01T00:00:00.000Z"}}`))
+		// Bare record, exactly as the live route answers (no {data: …} wrapper).
+		_, _ = w.Write([]byte(`{"id":"srv_1","name":"prod","isLocal":false,"sshHost":"prod.example","createdAt":"2026-12-01T00:00:00.000Z"}`))
 	})
 
 	server, err := client.GetServer(context.Background(), "srv_1")
@@ -49,6 +50,9 @@ func TestGetServerContract(t *testing.T) {
 	}
 	if server.ID != "srv_1" || server.Name == nil || *server.Name != "prod" {
 		t.Errorf("unexpected server: %+v", server)
+	}
+	if server.CreatedAt != "2026-12-01T00:00:00.000Z" {
+		t.Errorf("createdAt = %q (a bare record decoded as wrapped reads as empty)", server.CreatedAt)
 	}
 }
 

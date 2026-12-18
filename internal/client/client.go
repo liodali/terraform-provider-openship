@@ -205,12 +205,15 @@ type Server struct {
 }
 
 // GetServer resolves one server by its stable ID, scoped to the organization.
+// Servers are a system resource: they live under /system/servers, not
+// /servers (which does not exist and answers 404). Unlike most routes, this
+// one returns the server record bare — there is no {data: …} envelope.
 func (c *Client) GetServer(ctx context.Context, id string) (*Server, error) {
-	var wrapped envelope[Server]
-	if err := c.do(ctx, http.MethodGet, "/servers/"+url.PathEscape(id), nil, &wrapped); err != nil {
+	var server Server
+	if err := c.do(ctx, http.MethodGet, "/system/servers/"+url.PathEscape(id), nil, &server); err != nil {
 		return nil, err
 	}
-	return &wrapped.Data, nil
+	return &server, nil
 }
 
 // ─── Projects ────────────────────────────────────────────────────────────────

@@ -55,15 +55,19 @@ type readinessModel struct {
 }
 
 type serviceResourceModel struct {
-	ID          types.String   `tfsdk:"id"`
-	ProjectID   types.String   `tfsdk:"project_id"`
-	Name        types.String   `tfsdk:"name"`
-	Image       types.String   `tfsdk:"image"`
-	Ports       types.List     `tfsdk:"ports"`
-	Command     types.String   `tfsdk:"command"`
-	CommandArgv types.List     `tfsdk:"command_argv"`
-	Environment types.Map      `tfsdk:"environment"`
-	Readiness   readinessModel `tfsdk:"readiness"`
+	ID          types.String `tfsdk:"id"`
+	ProjectID   types.String `tfsdk:"project_id"`
+	Name        types.String `tfsdk:"name"`
+	Image       types.String `tfsdk:"image"`
+	Ports       types.List   `tfsdk:"ports"`
+	Command     types.String `tfsdk:"command"`
+	CommandArgv types.List   `tfsdk:"command_argv"`
+	Environment types.Map    `tfsdk:"environment"`
+	// Pointer, not a value: the block is optional, so it is null in the plan
+	// when omitted and null in the state a refresh or an import starts from.
+	// A value type cannot hold null — the framework refuses to load it
+	// ("Value Conversion Error"), which made every import of a service fail.
+	Readiness *readinessModel `tfsdk:"readiness"`
 }
 
 // Metadata sets the resource type name: `resource "openship_service"`.

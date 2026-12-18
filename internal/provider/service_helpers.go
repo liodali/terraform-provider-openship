@@ -35,7 +35,7 @@ func serviceRequestBody(plan *serviceResourceModel) *client.CreateServiceBody {
 	if !plan.Environment.IsNull() {
 		body.Environment = environmentMapValue(plan.Environment)
 	}
-	if advanced := readinessAdvanced(&plan.Readiness); advanced != nil {
+	if advanced := readinessAdvanced(plan.Readiness); advanced != nil {
 		body.Advanced = advanced
 	}
 	if len(body.Environment) == 0 {
@@ -128,7 +128,7 @@ func applyService(model *serviceResourceModel, service *client.Service) {
 	if len(service.CommandArgv) > 0 {
 		model.CommandArgv = stringListOrNull(service.CommandArgv)
 	}
-	applyReadiness(&model.Readiness, service.Advanced)
+	model.Readiness = applyReadiness(service.Advanced)
 }
 
 // refreshModel re-reads the service and applies computed values to the model.
@@ -198,15 +198,22 @@ func readinessAdvanced(readiness *readinessModel) map[string]any {
 // sub-object, or null when the block left the configuration (advanced merges
 // per key; null removes exactly this key).
 func readinessPayload(plan *serviceResourceModel) any {
-	if advanced := readinessAdvanced(&plan.Readiness); advanced != nil {
+	if advanced := readinessAdvanced(plan.Readiness); advanced != nil {
 		return advanced["readiness"]
 	}
 	return nil
 }
 
-// applyReadiness parses the API's advanced blob back into the model.
-func applyReadiness(model *readinessModel, advanced map[string]any) {
-	*model = readinessModel{
+// applyReadiness parses the API's advanced blob back into the model. It
+// returns nil when the service carries no readiness gate, so the state holds
+// null for the block — the same value a configuration without the block
+// plans, which keeps a refresh and an import free of spurious diffs.
+func applyReadiness(advanced map[string]any) *readinessModel {
+	raw, ok := advanced["readiness"].(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	model := &readinessModel{
 		Enabled:              types.BoolNull(),
 		Path:                 types.StringNull(),
 		Port:                 types.Int64Null(),
@@ -214,10 +221,6 @@ func applyReadiness(model *readinessModel, advanced map[string]any) {
 		Stabilization:        types.BoolNull(),
 		StabilizationSeconds: types.Int64Null(),
 		OnFailure:            types.StringNull(),
-	}
-	raw, ok := advanced["readiness"].(map[string]any)
-	if !ok {
-		return
 	}
 	if v, ok := raw["enabled"].(bool); ok {
 		model.Enabled = types.BoolValue(v)
@@ -240,6 +243,7 @@ func applyReadiness(model *readinessModel, advanced map[string]any) {
 	if v, ok := raw["onFailure"].(string); ok {
 		model.OnFailure = types.StringValue(v)
 	}
+	return model
 }
 
 // environmentMapValue materializes a types.Map into a plain map. Unknown
