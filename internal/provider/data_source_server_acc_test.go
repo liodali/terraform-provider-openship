@@ -16,7 +16,7 @@ func TestAccServerDataSource(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { acceptancePreCheck(t) },
-		ProtoV6ProviderFactories: nil, // dev_overrides via TF_CLI_CONFIG_FILE (TestMain)
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(t),
 		Steps: []resource.TestStep{
 			{
 				Config: providerConfig(env) + serverConfig(env),

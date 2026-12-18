@@ -66,14 +66,15 @@ instance with a connected server (never production — plan §10):
 export TF_ACC=1
 export OPENSHIP_URL=… OPENSHIP_TOKEN=… OPENSHIP_ORGANIZATION_ID=… OPENSHIP_SERVER_ID=…
 # optional: OPENSHIP_ACC_IMAGE_A / OPENSHIP_ACC_IMAGE_B
+# optional: OPENSHIP_ACC_HOST_PORT (default 8080; set another when the host already listens on 8080)
 go test ./internal/provider/ -run 'TestAcc' -v -timeout 45m
 ```
 
 The bootstrap (`acceptance_main_test.go`) resolves the OpenTofu binary
 (`TF_ACC_TERRAFORM_PATH` or `tofu` on PATH), **refuses anything whose version
-banner is not OpenTofu**, builds the provider locally, and generates a
-dev-override CLI config so no registry install is ever attempted. Without
-`TF_ACC`, everything skips.
+banner is not OpenTofu**, and serves the provider under test in-process,
+handing it to the CLI as an already-running provider so that no registry is
+ever contacted. Without `TF_ACC`, everything skips.
 
 # Private provider registry for our instance
 

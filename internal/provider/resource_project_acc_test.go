@@ -24,7 +24,8 @@ resource "openship_project" "test" {
 `, name)
 
 	resource.Test(t, resource.TestCase{
-		PreCheck: func() { acceptancePreCheck(t) },
+		PreCheck:                 func() { acceptancePreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(t),
 		Steps: []resource.TestStep{
 			{
 				Config: config,

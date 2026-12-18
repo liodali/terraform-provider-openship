@@ -32,7 +32,7 @@ resource "openship_service" "test" {
   name       = %[1]q
   image      = %[2]q
 
-  ports        = ["8080:80"]
+  ports        = ["%[3]s:80"]
   command_argv = ["nginx", "-g", "daemon off;"]
 
   environment = {
@@ -47,11 +47,12 @@ resource "openship_service" "test" {
     on_failure      = "fail"
   }
 }
-`, serviceName, image)
+`, serviceName, image, env.HostPort)
 	}
 
 	resource.Test(t, resource.TestCase{
-		PreCheck: func() { acceptancePreCheck(t) },
+		PreCheck:                 func() { acceptancePreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(t),
 		Steps: []resource.TestStep{
 			{
 				// First deploy: whole stack, readiness gate must pass.
@@ -74,16 +75,76 @@ resource "openship_service" "test" {
 					resource.TestCheckResourceAttr("openship_service.test", "image", env.ImageB),
 				),
 			},
+			// A second unchanged plan must be empty (plan §10). This is asserted
+			// before the import on purpose: see the note on `environment` below.
+			{
+				Config:             serviceConfig(env.ImageB),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
 			{
 				// Import by project_id/service_id (plan §3); never deploys.
+				//
+				// `environment` is exempt from verification: the API masks every
+				// environment value on read and offers no reveal to automation,
+				// so an imported service cannot recover them, and the provider
+				// deliberately does not claim a key whose value it cannot see
+				// (a claimed key is one a later apply may remove). The first
+				// apply after an import re-applies the configured keys; values
+				// set outside OpenTofu are left untouched.
+				ResourceName:            "openship_service.test",
+				ImportState:             true,
+				ImportStateIdFunc:       serviceCompositeID("openship_service.test"),
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"environment"},
+			},
+		},
+	})
+}
+
+// TestAccServiceResourceWithoutReadiness covers a service that omits the
+// optional readiness block ("omitted: inherits the project's"). The block is
+// then null in the plan and in the state an import starts from, so create,
+// refresh and import all have to accept a null value for it.
+func TestAccServiceResourceWithoutReadiness(t *testing.T) {
+	acceptancePreCheck(t)
+	env := acceptanceEnvironment(t)
+	projectName := accSlug("tfacc-nor")
+
+	config := providerConfig(env) + serverConfig(env) + fmt.Sprintf(`
+resource "openship_project" "test" {
+  name      = %[1]q
+  server_id = data.openship_server.test.id
+}
+
+resource "openship_service" "test" {
+  project_id = openship_project.test.id
+  name       = "app"
+  image      = %[2]q
+  ports      = ["%[3]s:80"]
+}
+`, projectName, env.ImageA, env.HostPort)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { acceptancePreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(t),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("openship_service.test", "image", env.ImageA),
+					resource.TestCheckResourceAttr("openship_service.test", "ports.#", "1"),
+				),
+			},
+			{
 				ResourceName:      "openship_service.test",
 				ImportState:       true,
 				ImportStateIdFunc: serviceCompositeID("openship_service.test"),
 				ImportStateVerify: true,
 			},
-			// A second unchanged plan must be empty (plan §10).
+			// A service without a gate must not drift: a second plan is empty.
 			{
-				Config:             serviceConfig(env.ImageB),
+				Config:             config,
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: false,
 			},

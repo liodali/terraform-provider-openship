@@ -15,24 +15,32 @@ package provider
 //	export OPENSHIP_SERVER_ID=…      # connected Podman-compatible server
 //	# optional image overrides:
 //	export OPENSHIP_ACC_IMAGE_A=… OPENSHIP_ACC_IMAGE_B=…
+//	# optional host port for the service test's published port (default 8080;
+//	# override when the instance's host already listens on 8080):
+//	export OPENSHIP_ACC_HOST_PORT=…
 //
 // Plan §10 requirements implemented here:
 //   - the harness invokes OpenTofu explicitly (TF_ACC_TERRAFORM_PATH), the
 //     binary is verified to report "OpenTofu", and the Terraform CLI is never
 //     silently downloaded;
-//   - the provider under test is the LOCALLY BUILT binary via a generated
-//     dev-override CLI config, so `tofu init` cannot pull a published release
-//     (none exists) or fall back to a registry install.
+//   - the provider under test is served IN-PROCESS from this checkout and
+//     handed to the CLI as an already-running provider ("reattach"), so
+//     `tofu init` never resolves it through a registry. A dev-override CLI
+//     config cannot achieve this: even with an override in effect, `tofu
+//     init` still queries the registry for a version list, and this provider
+//     is not published to the public one.
 
 import (
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 )
 
 // acceptanceEnv mirrors the harness environment variables.
@@ -43,6 +51,7 @@ type acceptanceEnv struct {
 	ServerID       string
 	ImageA         string
 	ImageB         string
+	HostPort       string
 }
 
 func acceptanceEnvironment(t *testing.T) acceptanceEnv {
@@ -54,6 +63,10 @@ func acceptanceEnvironment(t *testing.T) acceptanceEnv {
 		ServerID:       os.Getenv("OPENSHIP_SERVER_ID"),
 		ImageA:         os.Getenv("OPENSHIP_ACC_IMAGE_A"),
 		ImageB:         os.Getenv("OPENSHIP_ACC_IMAGE_B"),
+		HostPort:       os.Getenv("OPENSHIP_ACC_HOST_PORT"),
+	}
+	if env.HostPort == "" {
+		env.HostPort = "8080"
 	}
 	if env.ImageA == "" {
 		env.ImageA = "docker.io/library/nginx:1.27-alpine"
@@ -112,13 +125,6 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 
-	workDir, err := os.MkdirTemp("", "openship-provider-acc-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "acceptance bootstrap: %v\n", err)
-		os.Exit(1)
-	}
-	defer os.RemoveAll(workDir)
-
 	tofuPath := resolveTofuBinary()
 	if tofuPath == "" {
 		fmt.Fprintln(os.Stderr,
@@ -133,18 +139,14 @@ func TestMain(m *testing.M) {
 	// Belt and braces: never let the harness download a Terraform CLI.
 	os.Setenv("TF_ACC_TERRAFORM_PATH", tofuPath)
 
-	providerBinary, err := buildProviderBinary(workDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "acceptance bootstrap: %v\n", err)
-		os.Exit(1)
+	// The testing library hands the CLI the provider under a
+	// host/namespace/type address that defaults to the Terraform registry.
+	// These tests drive the OpenTofu CLI, which implies registry.opentofu.org
+	// for a provider block without an explicit source, so the address the
+	// library reattaches under must match that.
+	if os.Getenv("TF_ACC_PROVIDER_HOST") == "" {
+		os.Setenv("TF_ACC_PROVIDER_HOST", "registry.opentofu.org")
 	}
-
-	cliConfig, err := writeCliConfig(workDir, filepath.Dir(providerBinary))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "acceptance bootstrap: %v\n", err)
-		os.Exit(1)
-	}
-	os.Setenv("TF_CLI_CONFIG_FILE", cliConfig)
 
 	os.Exit(m.Run())
 }
@@ -179,33 +181,16 @@ func verifyOpenTofu(tofuPath string) error {
 	return nil
 }
 
-// buildProviderBinary compiles the provider under test from this checkout.
-func buildProviderBinary(workDir string) (string, error) {
-	binary := filepath.Join(workDir, "terraform-provider-openship")
-	build := exec.Command("go", "build", "-o", binary, ".")
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		return "", fmt.Errorf("go build provider: %w", err)
-	}
-	return binary, nil
-}
+// testAccProtoV6ProviderFactories serves the provider under test in-process
+// for every CLI command of a test case. Register it at the TestCase level:
+// it is what lets `tofu init` succeed without a registry, and steps that
+// carry no configuration of their own (import) require it.
+func testAccProtoV6ProviderFactories(t *testing.T) map[string]func() (tfprotov6.ProviderServer, error) {
+	t.Helper()
 
-// writeCliConfig generates a dev-override CLI config pointing at the freshly
-// built provider, so the CLI never contacts a registry for it.
-func writeCliConfig(workDir, providerDir string) (string, error) {
-	config := fmt.Sprintf(`provider_installation {
-  dev_overrides {
-    "registry.opentofu.org/liodali/openship"    = %[1]q
-    "registry.opentofu.org/hashicorp/openship"  = %[1]q
-  }
-  direct {}
-}
-`, providerDir)
-	path := filepath.Join(workDir, "dev-override.tofurc")
-	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
-		return "", fmt.Errorf("write cli config: %w", err)
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"openship": providerserver.NewProtocol6WithError(New("test")()),
 	}
-	return path, nil
 }
 
 // accSlug produces a unique lowercase project name per test run so reruns
