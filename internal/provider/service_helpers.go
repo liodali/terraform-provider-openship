@@ -2,6 +2,14 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 
@@ -20,7 +28,6 @@ func serviceRequestBody(plan *serviceResourceModel) *client.CreateServiceBody {
 		Name:        plan.Name.ValueString(),
 		Image:       plan.Image.ValueString(),
 		Environment: map[string]string{},
-		Exposed:     false, // routing/domains are a separately scoped follow-up (plan §8)
 	}
 	if !plan.Ports.IsNull() {
 		body.Ports = stringListValue(plan.Ports)
@@ -41,7 +48,340 @@ func serviceRequestBody(plan *serviceResourceModel) *client.CreateServiceBody {
 	if len(body.Environment) == 0 {
 		body.Environment = nil
 	}
+	// Routing: the platform routes a hostname to this service only when it is
+	// exposed for a custom domain. With no custom_domain nothing is routed.
+	body.Exposed = !plan.CustomDomain.IsNull()
+	if body.Exposed {
+		body.DomainType = "custom"
+		body.CustomDomain = plan.CustomDomain.ValueStringPointer()
+		body.ExposedPort = exposedPortString(plan)
+	}
 	return body
+}
+
+// ─── Custom domain ───────────────────────────────────────────────────────────
+
+// domainVerifyBudget bounds the wait for a certificate whose issuing the
+// provider did not see finish (the verify request failed or was cut off by
+// the client's timeout while the platform was still working on it).
+const (
+	domainVerifyBudget = 5 * time.Minute
+	domainPollInterval = 5 * time.Second
+)
+
+// routingConfigured reports whether the domain attributes are consistent:
+// both set, or neither.
+func routingConfigured(model *serviceResourceModel) bool {
+	return model.CustomDomain.IsNull() == model.ExposedPort.IsNull()
+}
+
+// exposedPortString renders exposed_port the way the API stores it.
+func exposedPortString(model *serviceResourceModel) *string {
+	if model.ExposedPort.IsNull() {
+		return nil
+	}
+	value := strconv.FormatInt(model.ExposedPort.ValueInt64(), 10)
+	return &value
+}
+
+// routingState is a service's routing as currently recorded: on the API row
+// when a create adopts one, in the prior state on an update.
+type routingState struct {
+	domain  *string
+	port    *string
+	exposed bool
+}
+
+// routingOf reads the recorded routing from the API row or from prior state.
+func routingOf(current any) routingState {
+	switch source := current.(type) {
+	case *client.Service:
+		return routingState{domain: source.CustomDomain, port: source.ExposedPort, exposed: source.Exposed}
+	case *serviceResourceModel:
+		return routingState{
+			domain:  source.CustomDomain.ValueStringPointer(),
+			port:    exposedPortString(source),
+			exposed: !source.CustomDomain.IsNull(),
+		}
+	}
+	panic(fmt.Sprintf("openship: unsupported routing source %T", current))
+}
+
+// routingPatch returns the routing fields to write so that the service's
+// domain matches the configuration, and whether anything must be written.
+//
+// Only the domain the configuration declares is ever written or cleared. With
+// no custom_domain the patch is empty, even when the platform has a domain
+// for the service: that one was configured elsewhere and is not ours to
+// remove. mayClear is therefore true only where the caller compares against
+// prior state — the one case that proves the domain being removed is the one
+// this configuration previously owned.
+func routingPatch(plan *serviceResourceModel, current any, mayClear bool) (client.UpdateServiceBody, bool) {
+	have := routingOf(current)
+	var patch client.UpdateServiceBody
+
+	if plan.CustomDomain.IsNull() {
+		if !mayClear || have.domain == nil || *have.domain == "" {
+			return patch, false
+		}
+		// On this endpoint absent means "keep" and null means "clear". The
+		// port is left alone: the API offers no way to clear it, and it is
+		// meaningless once nothing is routed.
+		patch.Exposed = jsonBool(false)
+		patch.DomainType = jsonString("free")
+		patch.CustomDomain = jsonNull
+		return patch, true
+	}
+
+	sameDomain := have.domain != nil && *have.domain == plan.CustomDomain.ValueString()
+	samePort := have.port != nil && exposedPortString(plan) != nil && *have.port == *exposedPortString(plan)
+	if have.exposed && sameDomain && samePort {
+		return patch, false
+	}
+	patch.Exposed = jsonBool(true)
+	patch.DomainType = jsonString("custom")
+	patch.CustomDomain = jsonString(plan.CustomDomain.ValueString())
+	patch.ExposedPort = jsonString(*exposedPortString(plan))
+	return patch, true
+}
+
+// JSON fragments for UpdateServiceBody's routing fields. An empty
+// json.RawMessage is omitted; these are always sent verbatim.
+var jsonNull = json.RawMessage(`null`)
+
+func jsonString(value string) json.RawMessage {
+	encoded, _ := json.Marshal(value)
+	return encoded
+}
+
+func jsonBool(value bool) json.RawMessage {
+	if value {
+		return json.RawMessage(`true`)
+	}
+	return json.RawMessage(`false`)
+}
+
+// findDomain returns the project's domain row for a hostname, or nil.
+func (r *serviceResource) findDomain(ctx context.Context, projectID, hostname string) (*client.Domain, error) {
+	domains, err := r.client.ListProjectDomains(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range domains {
+		if strings.EqualFold(domains[i].Hostname, hostname) {
+			return &domains[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// domainActive reports whether a hostname is serving: DNS verified and the
+// certificate issued.
+func domainActive(domain *client.Domain) bool {
+	return domain.Verified && domain.SSLStatus == "active"
+}
+
+func applyDomain(model *serviceResourceModel, domain *client.Domain) {
+	model.DomainStatus = types.StringValue(domain.Status)
+	model.DomainVerified = types.BoolValue(domain.Verified)
+	model.SSLStatus = types.StringValue(domain.SSLStatus)
+	model.SSLIssuer = types.StringPointerValue(domain.SSLIssuer)
+	model.SSLExpiresAt = types.StringPointerValue(domain.SSLExpiresAt)
+}
+
+func clearDomainObservation(model *serviceResourceModel) {
+	model.DomainStatus = types.StringNull()
+	model.DomainVerified = types.BoolNull()
+	model.SSLStatus = types.StringNull()
+	model.SSLIssuer = types.StringNull()
+	model.SSLExpiresAt = types.StringNull()
+}
+
+// ensureDomainActive makes sure the configured domain is serving: the
+// platform must have verified that the hostname resolves to this server and
+// have issued a certificate for it. An active domain costs a single read.
+// With no custom_domain there is nothing to observe.
+//
+// It runs after the service is written and deployed, so on any failure below
+// the service itself is up and reachable on its published port; only the
+// hostname is missing.
+func (r *serviceResource) ensureDomainActive(ctx context.Context, diagnostics *diag.Diagnostics, model *serviceResourceModel) {
+	if model.CustomDomain.IsNull() {
+		clearDomainObservation(model)
+		return
+	}
+	projectID := model.ProjectID.ValueString()
+	hostname := model.CustomDomain.ValueString()
+
+	domain, err := r.findDomain(ctx, projectID, hostname)
+	if err != nil {
+		diagnostics.AddError("Unable to read the domain", err.Error())
+		return
+	}
+	if domain == nil {
+		diagnostics.AddError(
+			"The platform did not record the domain",
+			fmt.Sprintf("The service is saved with custom_domain %q, but the platform has no domain record for it. Apply again; if this persists, check the service's domain settings in the dashboard.", hostname),
+		)
+		return
+	}
+	if domainActive(domain) {
+		applyDomain(model, domain)
+		return
+	}
+
+	// Ask the platform to verify it: it checks that the hostname resolves to
+	// this server and requests the certificate. Tens of seconds when it works.
+	result, verifyErr := r.client.VerifyDomain(ctx, domain.ID)
+
+	if verifyErr != nil {
+		var apiErr *client.APIError
+		if errors.As(verifyErr, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
+			// The platform checked, and the answer is no. Asking again would
+			// only repeat it within the same apply.
+			domainVerificationFailed(diagnostics, hostname, apiErr.Message)
+			return
+		}
+		// Unknown outcome: typically the request outlived the client's
+		// timeout while the certificate was still being issued. Do not ask
+		// again (that could start a second issuance); watch the record for
+		// the rest of the budget instead.
+		if watched := r.awaitDomainActive(ctx, diagnostics, projectID, hostname); watched != nil {
+			applyDomain(model, watched)
+		}
+		return
+	}
+
+	// Refresh for the fields the verify result does not carry (issuer,
+	// expiry).
+	if refreshed, err := r.findDomain(ctx, projectID, hostname); err == nil && refreshed != nil {
+		domain = refreshed
+	}
+	if !result.Verified || result.SSLStatus != "active" {
+		if domainActive(domain) {
+			applyDomain(model, domain)
+			return
+		}
+		domainVerificationFailed(diagnostics, hostname, result.Message)
+		return
+	}
+	applyDomain(model, domain)
+}
+
+func domainVerificationFailed(diagnostics *diag.Diagnostics, hostname, message string) {
+	diagnostics.AddError(
+		"Domain verification failed",
+		fmt.Sprintf("The platform could not verify %q: %s\n"+
+			"Make sure the hostname's DNS points at this server, then apply again. "+
+			"The service itself is deployed and reachable on its published port.", hostname, message),
+	)
+}
+
+// awaitDomainActive polls the domain record until it is active, the budget
+// runs out, or the context is cancelled. Returns nil once a diagnostic has
+// been added.
+func (r *serviceResource) awaitDomainActive(ctx context.Context, diagnostics *diag.Diagnostics, projectID, hostname string) *client.Domain {
+	deadline := time.Now().Add(domainVerifyBudget)
+	ticker := time.NewTicker(domainPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			diagnostics.AddError(
+				"Interrupted while waiting for the domain",
+				fmt.Sprintf("The platform may still be issuing a certificate for %q; the next apply picks up the result.", hostname),
+			)
+			return nil
+		case <-ticker.C:
+		}
+
+		domain, err := r.findDomain(ctx, projectID, hostname)
+		if err != nil {
+			diagnostics.AddError("Unable to read the domain", err.Error())
+			return nil
+		}
+		if domain == nil {
+			diagnostics.AddError(
+				"The platform did not record the domain",
+				fmt.Sprintf("There is no domain record for %q.", hostname),
+			)
+			return nil
+		}
+		if domainActive(domain) {
+			return domain
+		}
+		if time.Now().After(deadline) {
+			lastError := ""
+			if domain.LastVerifyError != nil {
+				lastError = *domain.LastVerifyError
+			}
+			diagnostics.AddError(
+				"Domain verification timed out",
+				fmt.Sprintf("%q is still not serving after %s (status %s, certificate %s). %s\n"+
+					"The service itself is deployed. Fix the cause, then apply again.",
+					hostname, domainVerifyBudget, domain.Status, domain.SSLStatus, lastError),
+			)
+			return nil
+		}
+	}
+}
+
+// observeDomain refreshes the computed domain attributes. Read must stay
+// free of side effects, so this never verifies anything and never fails a
+// plan: when the platform cannot answer, the previous values are kept and a
+// warning says so.
+func (r *serviceResource) observeDomain(ctx context.Context, diagnostics *diag.Diagnostics, model *serviceResourceModel) {
+	if model.CustomDomain.IsNull() {
+		clearDomainObservation(model)
+		return
+	}
+	domain, err := r.findDomain(ctx, model.ProjectID.ValueString(), model.CustomDomain.ValueString())
+	if err != nil {
+		diagnostics.AddWarning("Unable to refresh the domain", err.Error())
+		return
+	}
+	if domain == nil {
+		clearDomainObservation(model)
+		model.DomainStatus = types.StringValue("missing")
+		return
+	}
+	applyDomain(model, domain)
+}
+
+// ─── Failure diagnostics ─────────────────────────────────────────────────────
+
+var (
+	ansiEscape     = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	failurePattern = regexp.MustCompile(`(?i)\b(fail(?:ed|ure|s|ing)?|error|never answered|refused|denied|timed out|unhealthy|cannot|unable to|not reachable|did not)\b`)
+)
+
+// failureLines extracts the lines of a deployment log that state why it
+// failed, oldest first. The platform repeats some lines and colours others;
+// both are removed. At most the last maxFailureLines are kept, so a long
+// rollout cannot bury the summary that follows them.
+func failureLines(entries []client.DeploymentLogEntry) []string {
+	const (
+		maxFailureLines = 6
+		maxLineRunes    = 400
+	)
+	seen := map[string]bool{}
+	lines := []string{}
+	for _, entry := range entries {
+		line := strings.TrimSpace(ansiEscape.ReplaceAllString(entry.Message, ""))
+		if line == "" || seen[line] || !failurePattern.MatchString(line) {
+			continue
+		}
+		seen[line] = true
+		if runes := []rune(line); len(runes) > maxLineRunes {
+			line = string(runes[:maxLineRunes]) + "…"
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > maxFailureLines {
+		lines = lines[len(lines)-maxFailureLines:]
+	}
+	return lines
 }
 
 // findServiceByName returns the project's service with the given name, or

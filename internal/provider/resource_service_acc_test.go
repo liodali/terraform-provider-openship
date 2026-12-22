@@ -2,7 +2,10 @@ package provider
 
 import (
 	"fmt"
+	"net/http"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -150,6 +153,144 @@ resource "openship_service" "test" {
 			},
 		},
 	})
+}
+
+// TestAccServiceResourceCustomDomain publishes a service on a hostname of
+// its own and then takes the hostname away again.
+//
+// It needs a hostname whose DNS already points at the instance, so it runs
+// only when OPENSHIP_ACC_DOMAIN names one (a name under a wildcard record
+// will do). Each run requests a new certificate for that hostname, and
+// certificate authorities rate-limit repeated issuances: run it on purpose,
+// not in a loop.
+func TestAccServiceResourceCustomDomain(t *testing.T) {
+	acceptancePreCheck(t)
+	env := acceptanceEnvironment(t)
+	hostname := os.Getenv("OPENSHIP_ACC_DOMAIN")
+	if hostname == "" {
+		t.Skip("OPENSHIP_ACC_DOMAIN not set; skipping (it must name a hostname whose DNS points at the instance)")
+	}
+	projectName := accSlug("tfacc-dom")
+
+	config := func(domain bool) string {
+		domainAttributes := ""
+		if domain {
+			domainAttributes = fmt.Sprintf("  custom_domain = %[1]q\n  exposed_port  = 80\n", hostname)
+		}
+		return providerConfig(env) + serverConfig(env) + fmt.Sprintf(`
+resource "openship_project" "test" {
+  name      = %[1]q
+  server_id = data.openship_server.test.id
+}
+
+resource "openship_service" "test" {
+  project_id = openship_project.test.id
+  name       = "app"
+  image      = %[2]q
+  ports      = ["%[3]s:80"]
+
+%[4]s
+  readiness {
+    enabled         = true
+    path            = "/"
+    port            = 80
+    timeout_seconds = 60
+    on_failure      = "fail"
+  }
+}
+`, projectName, env.ImageA, env.HostPort, domainAttributes)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { acceptancePreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(t),
+		Steps: []resource.TestStep{
+			{
+				// Create with the hostname: the platform verifies DNS, issues
+				// the certificate and routes the name before apply returns.
+				Config: config(true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("openship_service.test", "custom_domain", hostname),
+					resource.TestCheckResourceAttr("openship_service.test", "exposed_port", "80"),
+					resource.TestCheckResourceAttr("openship_service.test", "domain_status", "active"),
+					resource.TestCheckResourceAttr("openship_service.test", "domain_verified", "true"),
+					resource.TestCheckResourceAttr("openship_service.test", "ssl_status", "active"),
+					resource.TestCheckResourceAttrSet("openship_service.test", "ssl_expires_at"),
+					checkServesHTTPS("https://"+hostname+"/"),
+				),
+			},
+			{
+				Config:             config(true),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
+			{
+				// A refresh must not drift either: the observations are
+				// computed, so a renewed certificate changes state, not plan.
+				ResourceName:      "openship_service.test",
+				ImportState:       true,
+				ImportStateIdFunc: serviceCompositeID("openship_service.test"),
+				// custom_domain is not read back from the platform — a domain
+				// is owned only while it is configured — so an import starts
+				// without it and the next plan re-saves it.
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"environment", "custom_domain"},
+			},
+			{
+				// Taking the hostname out of the configuration un-routes it.
+				// The service itself keeps running.
+				Config: config(false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("openship_service.test", "image", env.ImageA),
+					checkAttributeUnset("openship_service.test", "custom_domain"),
+					checkAttributeUnset("openship_service.test", "domain_status"),
+					checkAttributeUnset("openship_service.test", "ssl_status"),
+				),
+			},
+			{
+				Config:             config(false),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
+		},
+	})
+}
+
+// checkServesHTTPS asserts that a URL answers over HTTPS with a certificate
+// the system trusts — so a self-signed default does not pass — and not with
+// a server error. The edge may need a moment to pick a fresh site up.
+func checkServesHTTPS(url string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		client := &http.Client{Timeout: 30 * time.Second}
+		var lastErr error
+		for attempt := 0; attempt < 6; attempt++ {
+			response, err := client.Get(url)
+			if err == nil {
+				defer response.Body.Close()
+				if response.StatusCode >= http.StatusInternalServerError {
+					return fmt.Errorf("GET %s: HTTP %d", url, response.StatusCode)
+				}
+				return nil
+			}
+			lastErr = err
+			time.Sleep(5 * time.Second)
+		}
+		return fmt.Errorf("GET %s: %w", url, lastErr)
+	}
+}
+
+// checkAttributeUnset asserts a computed or optional attribute is null.
+func checkAttributeUnset(address, attribute string) resource.TestCheckFunc {
+	return func(state *terraform.State) error {
+		resourceState, ok := state.RootModule().Resources[address]
+		if !ok {
+			return fmt.Errorf("resource %s not found in state", address)
+		}
+		if value := resourceState.Primary.Attributes[attribute]; value != "" {
+			return fmt.Errorf("%s.%s = %q, want it unset", address, attribute, value)
+		}
+		return nil
+	}
 }
 
 // serviceCompositeID builds the `project_id/service_id` import identifier.

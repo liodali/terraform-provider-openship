@@ -349,21 +349,31 @@ type Service struct {
 	Environment map[string]string `json:"environment"`
 	Enabled     bool              `json:"enabled"`
 	Advanced    map[string]any    `json:"advanced"`
+	// Routing as stored. Read for comparison only: the provider owns the
+	// domain while custom_domain is configured and never adopts one set
+	// elsewhere.
+	Exposed      bool    `json:"exposed"`
+	ExposedPort  *string `json:"exposedPort"`
+	CustomDomain *string `json:"customDomain"`
+	DomainType   *string `json:"domainType"`
 }
 
 // CreateServiceBody is the POST /projects/:projectId/services payload.
 // Only fields the provider owns are ever sent (additionalProperties: false
-// upstream rejects the rest). exposed is pinned false: routing/domains are a
-// separately scoped follow-up (plan §8).
+// upstream rejects the rest). exposed is true exactly when the configuration
+// declares a custom_domain; the routing fields are sent only in that case.
 type CreateServiceBody struct {
-	Name        string            `json:"name"`
-	Image       string            `json:"image"`
-	Ports       []string          `json:"ports,omitempty"`
-	Command     *string           `json:"command,omitempty"`
-	CommandArgv []string          `json:"commandArgv,omitempty"`
-	Environment map[string]string `json:"environment,omitempty"`
-	Advanced    map[string]any    `json:"advanced,omitempty"`
-	Exposed     bool              `json:"exposed"`
+	Name         string            `json:"name"`
+	Image        string            `json:"image"`
+	Ports        []string          `json:"ports,omitempty"`
+	Command      *string           `json:"command,omitempty"`
+	CommandArgv  []string          `json:"commandArgv,omitempty"`
+	Environment  map[string]string `json:"environment,omitempty"`
+	Advanced     map[string]any    `json:"advanced,omitempty"`
+	Exposed      bool              `json:"exposed"`
+	DomainType   string            `json:"domainType,omitempty"`
+	CustomDomain *string           `json:"customDomain,omitempty"`
+	ExposedPort  *string           `json:"exposedPort,omitempty"`
 }
 
 // serviceEnvelope mirrors the service routes' { service: ... } response
@@ -404,6 +414,14 @@ type UpdateServiceBody struct {
 	CommandArgv []string           `json:"commandArgv,omitempty"`
 	Environment map[string]*string `json:"environment,omitempty"`
 	Advanced    map[string]any     `json:"advanced,omitempty"`
+	// Routing, sent only when the configuration changes the service's domain.
+	// On this endpoint absent means "keep" and JSON null means "clear", which
+	// an ordinary pointer with omitempty cannot express; an empty RawMessage
+	// is omitted and a non-empty one is sent verbatim.
+	Exposed      json.RawMessage `json:"exposed,omitempty"`
+	DomainType   json.RawMessage `json:"domainType,omitempty"`
+	CustomDomain json.RawMessage `json:"customDomain,omitempty"`
+	ExposedPort  json.RawMessage `json:"exposedPort,omitempty"`
 }
 
 // UpdateService patches only OpenTofu-owned fields. Note ports/commandArgv
@@ -423,6 +441,52 @@ func (c *Client) UpdateService(ctx context.Context, projectID, id string, body U
 func (c *Client) DeleteService(ctx context.Context, projectID, id string) error {
 	path := "/projects/" + url.PathEscape(projectID) + "/services/" + url.PathEscape(id)
 	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// ─── Domains ────────────────────────────────────────────────────────────────
+
+// Domain is the subset of the domain contract the provider observes for a
+// service's custom domain.
+type Domain struct {
+	ID              string  `json:"id"`
+	ProjectID       *string `json:"projectId"`
+	ServiceID       *string `json:"serviceId"`
+	Hostname        string  `json:"hostname"`
+	Status          string  `json:"status"`
+	Verified        bool    `json:"verified"`
+	LastVerifyError *string `json:"lastVerifyError"`
+	SSLStatus       string  `json:"sslStatus"`
+	SSLIssuer       *string `json:"sslIssuer"`
+	SSLExpiresAt    *string `json:"sslExpiresAt"`
+}
+
+// DomainVerification is the result of POST /domains/:id/verify.
+type DomainVerification struct {
+	Verified  bool   `json:"verified"`
+	SSLStatus string `json:"sslStatus"`
+	Message   string `json:"message"`
+}
+
+// ListProjectDomains returns the project's domain rows.
+func (c *Client) ListProjectDomains(ctx context.Context, projectID string) ([]Domain, error) {
+	var wrapped envelope[[]Domain]
+	path := "/domains?projectId=" + url.QueryEscape(projectID)
+	if err := c.do(ctx, http.MethodGet, path, nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return wrapped.Data, nil
+}
+
+// VerifyDomain asks the platform to verify a domain: it checks that the
+// hostname resolves to this server and requests a certificate. The call is
+// synchronous and slow — tens of seconds when it succeeds.
+func (c *Client) VerifyDomain(ctx context.Context, domainID string) (*DomainVerification, error) {
+	var result DomainVerification
+	path := "/domains/" + url.PathEscape(domainID) + "/verify"
+	if err := c.do(ctx, http.MethodPost, path, nil, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // ─── Deployments (read-only in this scaffold) ────────────────────────────────
@@ -542,4 +606,26 @@ func (c *Client) GetDeployment(ctx context.Context, id string) (*Deployment, err
 		return nil, err
 	}
 	return &wrapped.Data, nil
+}
+
+// DeploymentLogEntry is one line of a deployment's log.
+type DeploymentLogEntry struct {
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+	Timestamp string `json:"timestamp"`
+}
+
+// GetDeploymentLog returns a deployment's log, oldest first. The durable
+// record frequently carries no error at all; the reason a rollout failed is
+// only in these lines. tail > 0 asks the server for only the last n entries.
+func (c *Client) GetDeploymentLog(ctx context.Context, id string, tail int) ([]DeploymentLogEntry, error) {
+	var wrapped envelope[[]DeploymentLogEntry]
+	path := "/deployments/" + url.PathEscape(id) + "/logs"
+	if tail > 0 {
+		path += fmt.Sprintf("?tail=%d", tail)
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return wrapped.Data, nil
 }

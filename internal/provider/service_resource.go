@@ -68,6 +68,18 @@ type serviceResourceModel struct {
 	// A value type cannot hold null — the framework refuses to load it
 	// ("Value Conversion Error"), which made every import of a service fail.
 	Readiness *readinessModel `tfsdk:"readiness"`
+
+	// Routing. custom_domain is owned only while it is configured: a domain
+	// set in the dashboard is neither adopted into state nor cleared.
+	CustomDomain types.String `tfsdk:"custom_domain"`
+	ExposedPort  types.Int64  `tfsdk:"exposed_port"`
+
+	// Observed from the platform, never planned.
+	DomainStatus   types.String `tfsdk:"domain_status"`
+	DomainVerified types.Bool   `tfsdk:"domain_verified"`
+	SSLStatus      types.String `tfsdk:"ssl_status"`
+	SSLIssuer      types.String `tfsdk:"ssl_issuer"`
+	SSLExpiresAt   types.String `tfsdk:"ssl_expires_at"`
 }
 
 // Metadata sets the resource type name: `resource "openship_service"`.
@@ -77,9 +89,13 @@ func (r *serviceResource) Metadata(_ context.Context, request resource.MetadataR
 
 // Schema declares OpenTofu-owned service fields. Deliberately absent: replica
 // count/scaling (Openship runs one container per compose service and the
-// cluster workload config is dashboard-owned — plan §4), domains (plan §8),
-// and volatile observations such as container IDs (they would turn out-of-band
-// dashboard activity into permanent plans).
+// cluster workload config is dashboard-owned — plan §4) and volatile
+// observations such as container IDs (they would turn out-of-band dashboard
+// activity into permanent plans).
+//
+// Domains are the one routing field that is owned: custom_domain, while it is
+// configured. The platform's free managed subdomains and additional public
+// endpoints (one per port) stay dashboard-owned.
 //
 // NOTE: plan §3's sketch used `container_port = 3000`; the implemented
 // attribute is `ports` in compose syntax ("3000:80"), matching the upstream
@@ -134,6 +150,36 @@ func (r *serviceResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Description: "Explicitly NON-secret environment variables. Merged per key: only keys declared here are written or " +
 					"removed; dashboard-set variables and secrets are never touched. Never put secrets here — use the dashboard " +
 					"(write-only secret references are a plan follow-up, §2).",
+			},
+			"custom_domain": schema.StringAttribute{
+				Optional: true,
+				Description: "Public hostname to serve this service on. Its DNS must already point at the server: the platform verifies that, " +
+					"requests a Let's Encrypt certificate and routes the hostname to exposed_port. Requires exposed_port. " +
+					"A domain configured outside OpenTofu is left alone; this attribute owns the domain only while it is set.",
+			},
+			"exposed_port": schema.Int64Attribute{
+				Optional:    true,
+				Description: "Container port the hostname routes to. Required together with custom_domain.",
+			},
+			"domain_status": schema.StringAttribute{
+				Computed:    true,
+				Description: "Platform status of custom_domain: `pending` until verified, then `active`; `missing` when the platform has no record of it. Null without custom_domain.",
+			},
+			"domain_verified": schema.BoolAttribute{
+				Computed:    true,
+				Description: "Whether the platform verified that the hostname resolves to this server.",
+			},
+			"ssl_status": schema.StringAttribute{
+				Computed:    true,
+				Description: "Certificate state for custom_domain; `active` once issued.",
+			},
+			"ssl_issuer": schema.StringAttribute{
+				Computed:    true,
+				Description: "Issuer of the certificate for custom_domain.",
+			},
+			"ssl_expires_at": schema.StringAttribute{
+				Computed:    true,
+				Description: "Expiry timestamp of the certificate for custom_domain.",
 			},
 		},
 		Blocks: map[string]schema.Block{
@@ -198,6 +244,13 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 	if response.Diagnostics.HasError() {
 		return
 	}
+	if !routingConfigured(&plan) {
+		response.Diagnostics.AddError(
+			"Invalid domain configuration",
+			"custom_domain and exposed_port must be set together: the platform needs the container port to route the hostname to.",
+		)
+		return
+	}
 
 	body := serviceRequestBody(&plan)
 	existing, err := r.findServiceByName(ctx, plan.ProjectID.ValueString(), plan.Name.ValueString())
@@ -218,7 +271,17 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 			return
 		}
 		// Crash recovery: the same service this apply just failed to record.
+		// The row may predate this configuration's domain, so bring its
+		// routing up to date before deploying. It may set the configured
+		// domain but never clear one: without prior state, nothing proves a
+		// recorded domain is this configuration's to remove.
 		plan.ID = types.StringValue(existing.ID)
+		if patch, needed := routingPatch(&plan, existing, false); needed {
+			if _, err := r.client.UpdateService(ctx, plan.ProjectID.ValueString(), existing.ID, patch); err != nil {
+				response.Diagnostics.AddError("Unable to update openship_service routing", err.Error())
+				return
+			}
+		}
 	} else {
 		created, err := r.client.CreateService(ctx, plan.ProjectID.ValueString(), *body)
 		if err != nil {
@@ -237,6 +300,10 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 	_ = deploymentID // durable handle surfaced in diagnostics on failure paths
 
 	r.refreshModel(ctx, &response.Diagnostics, &plan)
+	if response.Diagnostics.HasError() {
+		return
+	}
+	r.ensureDomainActive(ctx, &response.Diagnostics, &plan)
 	if response.Diagnostics.HasError() {
 		return
 	}
@@ -265,6 +332,7 @@ func (r *serviceResource) Read(ctx context.Context, request resource.ReadRequest
 	}
 
 	applyService(&state, service)
+	r.observeDomain(ctx, &response.Diagnostics, &state)
 	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
 }
 
@@ -276,6 +344,13 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 	response.Diagnostics.Append(request.Plan.Get(ctx, &plan)...)
 	response.Diagnostics.Append(request.State.Get(ctx, &state)...)
 	if response.Diagnostics.HasError() {
+		return
+	}
+	if !routingConfigured(&plan) {
+		response.Diagnostics.AddError(
+			"Invalid domain configuration",
+			"custom_domain and exposed_port must be set together: the platform needs the container port to route the hostname to.",
+		)
 		return
 	}
 
@@ -297,6 +372,14 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 	patch.Environment = environmentPatch(&plan, &state)
 	// Readiness: merged into the advanced blob; null clears this one key.
 	patch.Advanced = map[string]any{"readiness": readinessPayload(&plan)}
+	// Routing: written only when the configured domain was added, changed or
+	// removed. Never touches a domain this configuration never owned.
+	if routing, needed := routingPatch(&plan, &state, true); needed {
+		patch.Exposed = routing.Exposed
+		patch.DomainType = routing.DomainType
+		patch.CustomDomain = routing.CustomDomain
+		patch.ExposedPort = routing.ExposedPort
+	}
 
 	if _, err := r.client.UpdateService(ctx, state.ProjectID.ValueString(), state.ID.ValueString(), patch); err != nil {
 		response.Diagnostics.AddError("Unable to update openship_service", err.Error())
@@ -309,6 +392,10 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 	}
 
 	r.refreshModel(ctx, &response.Diagnostics, &plan)
+	if response.Diagnostics.HasError() {
+		return
+	}
+	r.ensureDomainActive(ctx, &response.Diagnostics, &plan)
 	if response.Diagnostics.HasError() {
 		return
 	}
@@ -372,6 +459,15 @@ func (r *serviceResource) deployAndAwait(ctx context.Context, diagnostics *diag.
 		})
 		if client.IsCode(err, "DEPLOYMENT_IN_PROGRESS") {
 			if inFlight := r.findInFlightDeployment(ctx, diagnostics, projectID); inFlight != "" {
+				// A scoped admission is refused while ANY rollout of the
+				// project is in flight, and that rollout may be deploying
+				// other services. Say so, or a failure read as this
+				// service's own.
+				diagnostics.AddWarning(
+					"Waiting for an in-flight rollout",
+					fmt.Sprintf("A deployment of this project is already in progress (%s), so this service's own deployment has not been admitted yet. "+
+						"That rollout is awaited first; if it fails, the error below is about it and may concern other services.", inFlight),
+				)
 				if !awaitDeployment(ctx, diagnostics, r.client, inFlight, deadline) {
 					return inFlight
 				}
@@ -492,22 +588,28 @@ func promptTitle(prompt *client.PendingPrompt) string {
 	return fmt.Sprintf("%s: %s", prompt.Title, prompt.Message)
 }
 
-// deploymentFailureMessage fetches the failed deployment's durable error
-// fields so the diagnostic explains why, not just that.
+// deploymentFailureMessage explains why a deployment failed, not just that.
+// The durable record often carries no error at all — on a readiness failure
+// or a partial rollout the reason is only in the deployment's log — so the
+// lines that state it are quoted instead of sending the user to find them.
 func deploymentFailureMessage(ctx context.Context, apiClient *client.Client, deploymentID, status string) string {
-	message := fmt.Sprintf(
-		"Check the deployment logs for %s (status %s). The service row remains: the next apply reuses this identity instead of recreating the application.",
-		deploymentID, status,
-	)
-	deployment, err := apiClient.GetDeployment(ctx, deploymentID)
-	if err != nil {
-		return message
-	}
-	if deployment.ErrorMessage != nil && *deployment.ErrorMessage != "" {
-		message = *deployment.ErrorMessage + "\n" + message
+	reason := ""
+	if deployment, err := apiClient.GetDeployment(ctx, deploymentID); err == nil && deployment.ErrorMessage != nil && *deployment.ErrorMessage != "" {
+		reason = *deployment.ErrorMessage
 		if deployment.ErrorCode != nil && *deployment.ErrorCode != "" {
-			message = fmt.Sprintf("[%s] %s", *deployment.ErrorCode, message)
+			reason = fmt.Sprintf("[%s] %s", *deployment.ErrorCode, reason)
 		}
 	}
-	return message
+	if reason == "" {
+		if entries, err := apiClient.GetDeploymentLog(ctx, deploymentID, 300); err == nil {
+			reason = strings.Join(failureLines(entries), "\n")
+		}
+	}
+	if reason == "" {
+		reason = "The deployment log states no reason; review it in the dashboard."
+	}
+	return fmt.Sprintf(
+		"%s\n\nDeployment %s ended with status %s. The service row remains: the next apply reuses this identity instead of recreating the application.",
+		reason, deploymentID, status,
+	)
 }

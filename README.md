@@ -19,10 +19,13 @@ manage routing and TLS. The runtime and distribution target is **OpenTofu**
   import, and plan-time refusal of destination changes.
 - `openship_service` — prebuilt-image services with scoped deployment
   admission (`serviceIds`), readiness gating, durable-status polling, masked-
-  aware per-key environment ownership, `project_id/service_id` import, and
-  reconcile-on-`DEPLOYMENT_IN_PROGRESS` (siblings carry forward untouched).
+  aware per-key environment ownership, a custom domain with certificate
+  issuance (`custom_domain` + `exposed_port`), `project_id/service_id`
+  import, and reconcile-on-`DEPLOYMENT_IN_PROGRESS` (siblings carry forward
+  untouched).
 
-Domains are follow-up (plan §8).
+Free managed subdomains and additional public endpoints (one per port) are
+not managed by the provider; set them in the dashboard.
 
 ## Design rules baked in (see the findings document)
 
@@ -33,6 +36,8 @@ Domains are follow-up (plan §8).
   `POST /deployments` call with a durable `deployment_id` (Phase 3).
 - `replicas`/scaling is never written by this provider.
 - Environment variables are per-key owned: merge/null-remove only.
+- A domain is owned only while `custom_domain` is configured: one set in the
+  dashboard is never adopted or removed.
 - Deletion preserves persistent data by default and refuses to cascade.
 
 ## Development

@@ -141,8 +141,14 @@ func TestCreateServiceNeverSendsUnknownFields(t *testing.T) {
 				t.Errorf("create payload must not send %q: %v", forbidden, body)
 			}
 		}
+		// Routing is sent only when the configuration declares a custom domain.
+		for _, forbidden := range []string{"domainType", "customDomain", "exposedPort"} {
+			if _, exists := body[forbidden]; exists {
+				t.Errorf("create payload without a domain must not send %q: %v", forbidden, body)
+			}
+		}
 		if body["exposed"] != false {
-			t.Errorf("MVP create must pin exposed=false: %v", body)
+			t.Errorf("create without a domain must pin exposed=false: %v", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"service":{"id":"svc_1","projectId":"prj_1","kind":"compose","name":"api","image":"ghcr.io/example/api@sha256:abc","environment":{},"enabled":true,"advanced":null}}`))
