@@ -448,23 +448,32 @@ func (r *serviceResource) ImportState(ctx context.Context, request resource.Impo
 // ─── Deployment convergence ──────────────────────────────────────────────────
 
 const (
-	pollInterval  = 3 * time.Second
-	maxAdmissions = 2 // one reconcile round after an in-flight deployment blocks admission
+	pollInterval = 3 * time.Second
 )
 
 // deployAndAwait admits a scoped deployment and polls persisted status until
-// a terminal outcome. A 409 DEPLOYMENT_IN_PROGRESS is reconciled: the
-// in-flight rollout is polled to completion, then the scoped admission is
-// retried once — reconciling existing work instead of starting a duplicate
-// rollout (plan §7). All failures keep the resource identity recoverable and
-// name the deployment handle.
+// a terminal outcome. A 409 DEPLOYMENT_IN_PROGRESS is reconciled: whichever
+// rollout of the project is in flight is polled to completion, then the
+// scoped admission is retried — repeatedly, until the apply deadline. One
+// reconcile is not enough when several services of the same project change
+// in a single apply: their rollouts run concurrently, and each finished one
+// can expose the next still-in-flight rollout to the retry. All failures
+// keep the resource identity recoverable and name the deployment handle.
 func (r *serviceResource) deployAndAwait(ctx context.Context, diagnostics *diag.Diagnostics, projectID, serviceID string, timeout time.Duration) string {
 	if timeout <= 0 {
 		timeout = 15 * time.Minute
 	}
 	deadline := time.Now().Add(timeout)
 
-	for admission := 0; admission < maxAdmissions; admission++ {
+	for {
+		if time.Now().After(deadline) {
+			diagnostics.AddError(
+				"Deployment not admitted within the deadline",
+				fmt.Sprintf("The project had rollouts in flight for the whole apply window, so this service's own deployment was never admitted. "+
+					"Apply again once the project is quiet, or raise the deployment timeout."),
+			)
+			return ""
+		}
 		result, err := r.client.CreateDeployment(ctx, client.CreateDeploymentBody{
 			ProjectID:  projectID,
 			ServiceIDs: []string{serviceID},
@@ -502,12 +511,6 @@ func (r *serviceResource) deployAndAwait(ctx context.Context, diagnostics *diag.
 		}
 		return result.DeploymentID
 	}
-
-	diagnostics.AddError(
-		"Deployment could not be admitted after reconciling an in-flight rollout",
-		fmt.Sprintf("Service %s config is persisted; the next apply will converge it. No duplicate rollout was started.", serviceID),
-	)
-	return ""
 }
 
 // findInFlightDeployment re-derives the project's active rollout (queued,
