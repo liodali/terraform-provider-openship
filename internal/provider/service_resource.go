@@ -60,6 +60,7 @@ type serviceResourceModel struct {
 	Name        types.String `tfsdk:"name"`
 	Image       types.String `tfsdk:"image"`
 	Ports       types.List   `tfsdk:"ports"`
+	Volumes     types.List   `tfsdk:"volumes"`
 	Command     types.String `tfsdk:"command"`
 	CommandArgv types.List   `tfsdk:"command_argv"`
 	Environment types.Map    `tfsdk:"environment"`
@@ -134,6 +135,13 @@ func (r *serviceResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Optional:    true,
 				ElementType: types.StringType,
 				Description: "Compose-style port mappings (e.g. \"3000:80\"). Replaced on update; send [] to clear.",
+			},
+			"volumes": schema.ListAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				Description: "Persistent storage as compose-style mounts of named volumes, e.g. \"data:/var/lib/mysql\". " +
+					"The platform namespaces each name per project, so the data survives every redeploy of the service. Only named volumes: " +
+					"host bind mounts are disabled on the platform. Replaced on update; send [] to unmount them all. Unmounting never deletes the data.",
 			},
 			"command": schema.StringAttribute{
 				Optional:    true,
@@ -251,6 +259,10 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 		)
 		return
 	}
+	if problem := volumesProblem(&plan); problem != "" {
+		response.Diagnostics.AddError("Invalid volume configuration", problem)
+		return
+	}
 
 	body := serviceRequestBody(&plan)
 	existing, err := r.findServiceByName(ctx, plan.ProjectID.ValueString(), plan.Name.ValueString())
@@ -293,16 +305,11 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 
 	// Persist-then-converge: the row exists; the deployment must now succeed
 	// for the apply to succeed. Failures keep the identity recoverable.
-	deploymentID := r.deployAndAwait(ctx, &response.Diagnostics, plan.ProjectID.ValueString(), plan.ID.ValueString(), deploymentWaitBudget)
+	r.deployAndConverge(ctx, &response.Diagnostics, &plan, nil)
 	if response.Diagnostics.HasError() {
 		return
 	}
-	_ = deploymentID // durable handle surfaced in diagnostics on failure paths
 
-	r.refreshModel(ctx, &response.Diagnostics, &plan)
-	if response.Diagnostics.HasError() {
-		return
-	}
 	r.ensureDomainActive(ctx, &response.Diagnostics, &plan)
 	if response.Diagnostics.HasError() {
 		return
@@ -353,32 +360,24 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 		)
 		return
 	}
+	if problem := volumesProblem(&plan); problem != "" {
+		response.Diagnostics.AddError("Invalid volume configuration", problem)
+		return
+	}
 
-	patch := client.UpdateServiceBody{
-		Name:  plan.Name.ValueStringPointer(),
-		Image: plan.Image.ValueStringPointer(),
-	}
-	if !plan.Ports.IsNull() {
-		patch.Ports = stringListValue(plan.Ports)
-	}
-	if !plan.Command.IsNull() {
-		patch.Command = plan.Command.ValueStringPointer()
-	}
-	if !plan.CommandArgv.IsNull() {
-		patch.CommandArgv = stringListValue(plan.CommandArgv)
-	}
+	// The first write. deployAndConverge then deploys, and writes again if a
+	// rollout of a sibling service has meanwhile replayed an older row over
+	// this one — which happens when one apply updates several services of
+	// the same project.
+	desired := plan
+	patch := ownedPatch(&desired)
 	// Environment: upsert configured keys, remove previously-owned keys that
 	// left the configuration. Never touches keys this configuration never owned.
-	patch.Environment = environmentPatch(&plan, &state)
-	// Readiness: merged into the advanced blob; null clears this one key.
-	patch.Advanced = map[string]any{"readiness": readinessPayload(&plan)}
+	patch.Environment = environmentPatch(&desired, &state)
 	// Routing: written only when the configured domain was added, changed or
 	// removed. Never touches a domain this configuration never owned.
-	if routing, needed := routingPatch(&plan, &state, true); needed {
-		patch.Exposed = routing.Exposed
-		patch.DomainType = routing.DomainType
-		patch.CustomDomain = routing.CustomDomain
-		patch.ExposedPort = routing.ExposedPort
+	if routing, needed := routingPatch(&desired, &state, true); needed {
+		applyRouting(&patch, routing)
 	}
 
 	if _, err := r.client.UpdateService(ctx, state.ProjectID.ValueString(), state.ID.ValueString(), patch); err != nil {
@@ -386,20 +385,15 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 		return
 	}
 
-	r.deployAndAwait(ctx, &response.Diagnostics, plan.ProjectID.ValueString(), plan.ID.ValueString(), deploymentWaitBudget)
+	r.deployAndConverge(ctx, &response.Diagnostics, &desired, &state)
 	if response.Diagnostics.HasError() {
 		return
 	}
-
-	r.refreshModel(ctx, &response.Diagnostics, &plan)
+	r.ensureDomainActive(ctx, &response.Diagnostics, &desired)
 	if response.Diagnostics.HasError() {
 		return
 	}
-	r.ensureDomainActive(ctx, &response.Diagnostics, &plan)
-	if response.Diagnostics.HasError() {
-		return
-	}
-	response.Diagnostics.Append(response.State.Set(ctx, &plan)...)
+	response.Diagnostics.Append(response.State.Set(ctx, &desired)...)
 }
 
 // Delete removes the service. Upstream tears down the container and routes;

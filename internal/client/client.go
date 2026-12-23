@@ -352,10 +352,11 @@ type Service struct {
 	// Routing as stored. Read for comparison only: the provider owns the
 	// domain while custom_domain is configured and never adopts one set
 	// elsewhere.
-	Exposed      bool    `json:"exposed"`
-	ExposedPort  *string `json:"exposedPort"`
-	CustomDomain *string `json:"customDomain"`
-	DomainType   *string `json:"domainType"`
+	Exposed      bool      `json:"exposed"`
+	ExposedPort  *string   `json:"exposedPort"`
+	CustomDomain *string   `json:"customDomain"`
+	DomainType   *string   `json:"domainType"`
+	Volumes      []*string `json:"volumes"`
 }
 
 // CreateServiceBody is the POST /projects/:projectId/services payload.
@@ -370,6 +371,7 @@ type CreateServiceBody struct {
 	CommandArgv  []string          `json:"commandArgv,omitempty"`
 	Environment  map[string]string `json:"environment,omitempty"`
 	Advanced     map[string]any    `json:"advanced,omitempty"`
+	Volumes      []string          `json:"volumes,omitempty"`
 	Exposed      bool              `json:"exposed"`
 	DomainType   string            `json:"domainType,omitempty"`
 	CustomDomain *string           `json:"customDomain,omitempty"`
@@ -402,6 +404,23 @@ func (c *Client) GetService(ctx context.Context, projectID, id string) (*Service
 	return &wrapped.Service, nil
 }
 
+// StringList is an optional list on an update payload. nil leaves the stored
+// value alone; anything else replaces it — including by an empty list.
+//
+// An ordinary slice with omitempty cannot express that second case: an empty
+// slice is omitted exactly like an absent one, so "clear it" never reached the
+// API. Build one with StringListOf.
+type StringList *[]string
+
+// StringListOf returns a StringList that replaces the stored list with a copy
+// of values. values may be empty: the result is never nil, and always encodes
+// as a JSON array — an empty one for an empty input, never null.
+func StringListOf(values []string) StringList {
+	replacement := make([]string, 0, len(values))
+	replacement = append(replacement, values...)
+	return &replacement
+}
+
 // UpdateServiceBody is the PATCH /services/:sid payload — every field
 // optional, merged per field upstream. environment is special: MERGED onto
 // the stored map (a key mapped to null removes exactly that key), so the
@@ -409,11 +428,12 @@ func (c *Client) GetService(ctx context.Context, projectID, id string) (*Service
 type UpdateServiceBody struct {
 	Name        *string            `json:"name,omitempty"`
 	Image       *string            `json:"image,omitempty"`
-	Ports       []string           `json:"ports,omitempty"`
+	Ports       StringList         `json:"ports,omitempty"`
 	Command     *string            `json:"command,omitempty"`
-	CommandArgv []string           `json:"commandArgv,omitempty"`
+	CommandArgv StringList         `json:"commandArgv,omitempty"`
 	Environment map[string]*string `json:"environment,omitempty"`
 	Advanced    map[string]any     `json:"advanced,omitempty"`
+	Volumes     StringList         `json:"volumes,omitempty"`
 	// Routing, sent only when the configuration changes the service's domain.
 	// On this endpoint absent means "keep" and JSON null means "clear", which
 	// an ordinary pointer with omitempty cannot express; an empty RawMessage
@@ -424,8 +444,9 @@ type UpdateServiceBody struct {
 	ExposedPort  json.RawMessage `json:"exposedPort,omitempty"`
 }
 
-// UpdateService patches only OpenTofu-owned fields. Note ports/commandArgv
-// cannot be cleared to null by omitting them — send an empty array to clear.
+// UpdateService patches only OpenTofu-owned fields. A list the configuration
+// sets is always sent, empty or not: an empty list clears it upstream, which
+// is why these fields are StringLists rather than plain slices.
 func (c *Client) UpdateService(ctx context.Context, projectID, id string, body UpdateServiceBody) (*Service, error) {
 	var wrapped serviceEnvelope
 	path := "/projects/" + url.PathEscape(projectID) + "/services/" + url.PathEscape(id)

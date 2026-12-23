@@ -256,6 +256,84 @@ resource "openship_service" "test" {
 	})
 }
 
+// TestAccServiceResourceVolumes covers persistent storage: named volumes are
+// mounted on create, read back as authored, survive an import and a no-op
+// plan, and are unmounted when the configuration drops them. Whether the DATA
+// survives is the platform's promise and is not asserted here.
+func TestAccServiceResourceVolumes(t *testing.T) {
+	acceptancePreCheck(t)
+	env := acceptanceEnvironment(t)
+	projectName := accSlug("tfacc-vol")
+
+	config := func(volumes string) string {
+		return providerConfig(env) + serverConfig(env) + fmt.Sprintf(`
+resource "openship_project" "test" {
+  name      = %[1]q
+  server_id = data.openship_server.test.id
+}
+
+resource "openship_service" "test" {
+  project_id   = openship_project.test.id
+  name         = "app"
+  image        = %[2]q
+  ports        = ["%[3]s:80"]
+  volumes      = %[4]s
+
+  readiness {
+    enabled         = true
+    path            = "/"
+    port            = 80
+    timeout_seconds = 60
+    on_failure      = "fail"
+  }
+}
+`, projectName, env.ImageA, env.HostPort, volumes)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { acceptancePreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(t),
+		Steps: []resource.TestStep{
+			{
+				Config: config(`["data:/data", "logs:/var/log:ro"]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("openship_service.test", "volumes.#", "2"),
+					resource.TestCheckResourceAttr("openship_service.test", "volumes.0", "data:/data"),
+					resource.TestCheckResourceAttr("openship_service.test", "volumes.1", "logs:/var/log:ro"),
+				),
+			},
+			{
+				Config:             config(`["data:/data", "logs:/var/log:ro"]`),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
+			{
+				// Mounts are read back from the platform, as ports are.
+				ResourceName:            "openship_service.test",
+				ImportState:             true,
+				ImportStateIdFunc:       serviceCompositeID("openship_service.test"),
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"environment"},
+			},
+			{
+				// An empty list unmounts everything. This is the step that
+				// needs an empty list to reach the API: had the field been
+				// omitted, the mounts would have stayed.
+				Config: config(`[]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("openship_service.test", "volumes.#", "0"),
+					resource.TestCheckResourceAttr("openship_service.test", "ports.#", "1"),
+				),
+			},
+			{
+				Config:             config(`[]`),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
+		},
+	})
+}
+
 // checkServesHTTPS asserts that a URL answers over HTTPS with a certificate
 // the system trusts — so a self-signed default does not pass — and not with
 // a server error. The edge may need a moment to pick a fresh site up.

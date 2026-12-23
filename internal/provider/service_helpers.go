@@ -39,6 +39,9 @@ func serviceRequestBody(plan *serviceResourceModel) *client.CreateServiceBody {
 	if !plan.CommandArgv.IsNull() {
 		body.CommandArgv = stringListValue(plan.CommandArgv)
 	}
+	if !plan.Volumes.IsNull() {
+		body.Volumes = stringListValue(plan.Volumes)
+	}
 	if !plan.Environment.IsNull() {
 		body.Environment = environmentMapValue(plan.Environment)
 	}
@@ -73,6 +76,33 @@ const (
 // both set, or neither.
 func routingConfigured(model *serviceResourceModel) bool {
 	return model.CustomDomain.IsNull() == model.ExposedPort.IsNull()
+}
+
+// volumeProblem explains why a mount is not acceptable, or returns "".
+//
+// Only named volumes are supported. The platform disables host bind mounts
+// unless its operator opts in, and a relative source only means something for
+// a service built from a repository; refusing either here, with the reason,
+// beats a 403 from the deploy after the service row already exists.
+func volumeProblem(mount string) string {
+	source, target, _ := strings.Cut(mount, ":")
+	switch {
+	case source == "" || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "."):
+		return fmt.Sprintf("%q is not a named volume. Write it as \"name:/container/path\", for example \"data:/var/lib/mysql\": host bind mounts are disabled on the platform.", mount)
+	case !strings.HasPrefix(target, "/"):
+		return fmt.Sprintf("%q does not name a container path. Write it as \"name:/container/path\", for example \"data:/var/lib/mysql\".", mount)
+	}
+	return ""
+}
+
+// volumesProblem returns the first problem among the configured volumes, or "".
+func volumesProblem(model *serviceResourceModel) string {
+	for _, mount := range stringListValue(model.Volumes) {
+		if problem := volumeProblem(mount); problem != "" {
+			return problem
+		}
+	}
+	return ""
 }
 
 // exposedPortString renders exposed_port the way the API stores it.
@@ -459,26 +489,172 @@ func applyService(model *serviceResourceModel, service *client.Service) {
 	if service.Image != nil {
 		model.Image = types.StringValue(*service.Image)
 	}
-	if len(service.Ports) > 0 {
-		model.Ports = stringListOrNull(service.Ports)
+	if len(service.Ports) > 0 || !model.Ports.IsNull() {
+		model.Ports = mirrorList(model.Ports, service.Ports)
+	}
+	if len(service.Volumes) > 0 || !model.Volumes.IsNull() {
+		model.Volumes = mirrorList(model.Volumes, service.Volumes)
 	}
 	if service.Command != nil {
 		model.Command = types.StringValue(*service.Command)
 	}
-	if len(service.CommandArgv) > 0 {
-		model.CommandArgv = stringListOrNull(service.CommandArgv)
+	if len(service.CommandArgv) > 0 || !model.CommandArgv.IsNull() {
+		model.CommandArgv = mirrorList(model.CommandArgv, service.CommandArgv)
 	}
 	model.Readiness = applyReadiness(service.Advanced)
 }
 
-// refreshModel re-reads the service and applies computed values to the model.
-func (r *serviceResource) refreshModel(ctx context.Context, diagnostics *diag.Diagnostics, model *serviceResourceModel) {
+// refreshModel re-reads the service and applies the platform's view of it to
+// the model. It returns the service row, or nil once a diagnostic was added.
+func (r *serviceResource) refreshModel(ctx context.Context, diagnostics *diag.Diagnostics, model *serviceResourceModel) *client.Service {
 	service, err := r.client.GetService(ctx, model.ProjectID.ValueString(), model.ID.ValueString())
 	if err != nil {
 		diagnostics.AddError("Unable to refresh openship_service after write", err.Error())
-		return
+		return nil
 	}
 	applyService(model, service)
+	return service
+}
+
+// ─── Convergence after a write ───────────────────────────────────────────────
+
+// maxWriteAttempts bounds how often the provider writes the same
+// configuration before it gives up and lets OpenTofu report the mismatch.
+const maxWriteAttempts = 2
+
+// ownedPatch is everything the configuration owns except the environment and
+// the routing, which follow their own ownership rules and are added by the
+// caller.
+//
+// A list the configuration sets is always sent, empty or not: an empty list
+// clears the field upstream. A field the configuration omits is not sent at
+// all, so a value set elsewhere is left alone.
+func ownedPatch(desired *serviceResourceModel) client.UpdateServiceBody {
+	patch := client.UpdateServiceBody{
+		Name:  desired.Name.ValueStringPointer(),
+		Image: desired.Image.ValueStringPointer(),
+	}
+	if !desired.Ports.IsNull() {
+		patch.Ports = client.StringListOf(stringListValue(desired.Ports))
+	}
+	if !desired.Command.IsNull() {
+		patch.Command = desired.Command.ValueStringPointer()
+	}
+	if !desired.CommandArgv.IsNull() {
+		patch.CommandArgv = client.StringListOf(stringListValue(desired.CommandArgv))
+	}
+	if !desired.Volumes.IsNull() {
+		patch.Volumes = client.StringListOf(stringListValue(desired.Volumes))
+	}
+	// Readiness: merged into the advanced blob; null clears this one key.
+	patch.Advanced = map[string]any{"readiness": readinessPayload(desired)}
+	return patch
+}
+
+func applyRouting(patch *client.UpdateServiceBody, routing client.UpdateServiceBody) {
+	patch.Exposed = routing.Exposed
+	patch.DomainType = routing.DomainType
+	patch.CustomDomain = routing.CustomDomain
+	patch.ExposedPort = routing.ExposedPort
+}
+
+// ownedFieldsDiffer names the fields the configuration sets on which the
+// platform's view does not match it. A field the configuration leaves unset
+// is never a difference, whatever the platform holds: it belongs to someone
+// else.
+func ownedFieldsDiffer(current, desired *serviceResourceModel) []string {
+	var differences []string
+	if !desired.Image.IsNull() && !current.Image.Equal(desired.Image) {
+		differences = append(differences, "image")
+	}
+	if !desired.Ports.IsNull() && !current.Ports.Equal(desired.Ports) {
+		differences = append(differences, "ports")
+	}
+	if !desired.CommandArgv.IsNull() && !current.CommandArgv.Equal(desired.CommandArgv) {
+		differences = append(differences, "command_argv")
+	}
+	if !desired.Volumes.IsNull() && !current.Volumes.Equal(desired.Volumes) {
+		differences = append(differences, "volumes")
+	}
+	if !desired.Command.IsNull() && !current.Command.Equal(desired.Command) {
+		differences = append(differences, "command")
+	}
+	return differences
+}
+
+// deployAndConverge deploys the service and makes sure the platform's row
+// says what the configuration says.
+//
+// On entry model holds the intended configuration; on return it holds the
+// platform's view of the service. priorState is the resource's state before
+// the apply, which is what proves a key or a domain is ours to remove, or nil
+// on create.
+//
+// This is a loop for one reason. A deployment of a project writes every
+// service row of that project back from the snapshot taken when the
+// deployment was admitted, so when one apply updates several services, a
+// sibling's rollout can overwrite this service's fresh write with the value
+// it had a moment earlier. Once that rollout is over nothing is left in
+// flight to do it again, so the write is repeated and the service redeployed.
+//
+// If the row still does not match after the last attempt, model is left
+// holding the platform's view. OpenTofu then refuses the result, which is the
+// outcome that is wanted: a write the platform did not keep must never be
+// recorded as if it had been.
+func (r *serviceResource) deployAndConverge(ctx context.Context, diagnostics *diag.Diagnostics, model *serviceResourceModel, priorState *serviceResourceModel) {
+	intended := *model
+	service := r.deployAndRefresh(ctx, diagnostics, model)
+	if service == nil {
+		return
+	}
+
+	for attempt := 1; ; attempt++ {
+		differences := ownedFieldsDiffer(model, &intended)
+		if len(differences) == 0 {
+			return
+		}
+		if attempt >= maxWriteAttempts {
+			diagnostics.AddWarning(
+				"The platform did not keep this configuration",
+				fmt.Sprintf("After %d attempts the platform still reports different values for %s. This apply is reported as failed; applying again repeats the write.", attempt, strings.Join(differences, ", ")),
+			)
+			return
+		}
+
+		diagnostics.AddWarning(
+			"Rewriting a change another rollout overwrote",
+			fmt.Sprintf("A deployment of this project was admitted before this service's change was saved, and wrote the older value back over it (%s). "+
+				"The change is written again and the service redeployed.", strings.Join(differences, ", ")),
+		)
+
+		patch := ownedPatch(&intended)
+		if priorState != nil {
+			patch.Environment = environmentPatch(&intended, priorState)
+			if routing, needed := routingPatch(&intended, priorState, true); needed {
+				applyRouting(&patch, routing)
+			}
+		} else if routing, needed := routingPatch(&intended, service, false); needed {
+			applyRouting(&patch, routing)
+		}
+		if _, err := r.client.UpdateService(ctx, intended.ProjectID.ValueString(), intended.ID.ValueString(), patch); err != nil {
+			diagnostics.AddError("Unable to rewrite openship_service", err.Error())
+			return
+		}
+
+		service = r.deployAndRefresh(ctx, diagnostics, model)
+		if service == nil {
+			return
+		}
+	}
+}
+
+// deployAndRefresh runs one rollout and re-reads the row into model.
+func (r *serviceResource) deployAndRefresh(ctx context.Context, diagnostics *diag.Diagnostics, model *serviceResourceModel) *client.Service {
+	r.deployAndAwait(ctx, diagnostics, model.ProjectID.ValueString(), model.ID.ValueString(), deploymentWaitBudget)
+	if diagnostics.HasError() {
+		return nil
+	}
+	return r.refreshModel(ctx, diagnostics, model)
 }
 
 // environmentPatch builds the merge payload: configured keys upserted,
@@ -613,6 +789,28 @@ func stringListValue(value types.List) []string {
 		}
 	}
 	return result
+}
+
+// mirrorList records what the platform reports for a list the provider owns.
+//
+// The report is authoritative. If the platform says the list is empty, the
+// state says so too, even when the configuration asked for something else:
+// OpenTofu then fails the apply ("inconsistent result") or shows the
+// difference on the next plan, and the next apply repairs it. Keeping the
+// configured value here instead once hid a write the platform had not kept,
+// and the plan reported no changes while the running service differed.
+//
+// An empty report keeps the shape the resource already had: an empty list
+// when it had a list, null when it never had one (a fresh import). Turning an
+// explicit [] into null would itself read as a difference.
+func mirrorList(current types.List, reported []*string) types.List {
+	if len(reported) > 0 {
+		return stringListOrNull(reported)
+	}
+	if current.IsNull() {
+		return types.ListNull(types.StringType)
+	}
+	return stringListOrNull(nil) // an empty list, which is what was reported
 }
 
 // stringListOrNull wraps plain strings back into a framework list.

@@ -70,6 +70,56 @@ resource "openship_service" "api" {
 }
 ```
 
+## Volumes
+
+Without a volume, a service's data lives only as long as its container: every
+deployment that recreates the container starts from the image again. `volumes`
+mounts named volumes so the data survives:
+
+```hcl
+resource "openship_service" "db" {
+  # … image, command_argv, environment …
+
+  volumes = ["mysql-data:/var/lib/mysql"]
+}
+```
+
+- **Only named volumes.** Host bind mounts are disabled on the platform; a
+  configuration that uses one is refused with an explanation before anything
+  is written.
+- **Names are scoped per project.** Two projects may both use `data:/data`
+  without sharing anything. Two services of the *same* project that use the
+  same name **share one volume** — the platform does not prevent it. Two
+  database servers on one data directory will refuse to start, so give each
+  service its own name.
+- **Moving a service to a different volume gives it an empty one.** Nothing
+  is copied from the old one. An application that creates its schema when it
+  starts (a migration, a cache table) must then be restarted, for example by
+  replacing its service.
+- **Unmounting is not deleting.** Removing a mount, or the whole service,
+  keeps the volume and its data. Destroying the project preserves volumes as
+  well.
+- A configuration that does not set `volumes` leaves existing mounts alone,
+  like every other field this provider does not own.
+
+## Several services of one project in a single apply
+
+It is safe to change several services of one project in one apply, and the
+provider makes sure of it. On the platform, a deployment writes every service
+row of its project back from a snapshot taken when the deployment was
+admitted. When two services change at once, the rollout of one can therefore
+overwrite the other's fresh write with the value it had a moment earlier.
+
+After each rollout the provider reads the service back and compares it with
+the configuration. If they differ it writes the change again and redeploys —
+by then nothing of the apply is left in flight to overwrite it — and says so
+in a warning. If the platform still reports something else after that, the
+apply fails rather than recording a value the platform does not have.
+
+This check is also why the state always shows what the platform reports. A
+difference between configuration and platform shows up on the next plan and
+is repaired by the next apply, instead of being hidden.
+
 ## Custom domain
 
 `custom_domain` publishes a service on a hostname of its own:
@@ -139,6 +189,7 @@ Deleting the parent project while unmanaged services exist is refused by
 ### Optional
 
 - `ports` (List of String) Compose-style port mappings (e.g. `"3000:80"`). Replaced on update; `[]` clears.
+- `volumes` (List of String) Persistent storage as compose-style mounts of named volumes, e.g. `"data:/var/lib/mysql"`. Replaced on update; `[]` unmounts them all. Unmounting never deletes the data.
 - `command` (String) Shell-string command. Prefer `command_argv`.
 - `command_argv` (List of String) Exact container argv; wins over `command` upstream. `[]` clears the image CMD.
 - `environment` (Map of String) Explicitly NON-secret variables, merged per key. Never put secrets here.
