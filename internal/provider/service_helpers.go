@@ -154,11 +154,12 @@ func routingPatch(plan *serviceResourceModel, current any, mayClear bool) (clien
 		if !mayClear || have.domain == nil || *have.domain == "" {
 			return patch, false
 		}
-		// On this endpoint absent means "keep" and null means "clear". The
-		// port is left alone: the API offers no way to clear it, and it is
-		// meaningless once nothing is routed.
+		// The route set (attached by the caller from the live row) is what
+		// actually removes the route; this clears the scalar primary so the
+		// row's routing state says "no route" even where the set is not
+		// consulted. Sending a replacement type (e.g. free) is refused —
+		// every named route must carry a hostname.
 		patch.Exposed = jsonBool(false)
-		patch.DomainType = jsonString("free")
 		patch.CustomDomain = jsonNull
 		return patch, true
 	}
@@ -556,6 +557,55 @@ func applyRouting(patch *client.UpdateServiceBody, routing client.UpdateServiceB
 	patch.DomainType = routing.DomainType
 	patch.CustomDomain = routing.CustomDomain
 	patch.ExposedPort = routing.ExposedPort
+	patch.PublicEndpoints = routing.PublicEndpoints
+}
+
+// remainingRoutesJSON returns the service's live route set minus this
+// configuration's route, as the JSON array to write back on a clear.
+//
+// A scalar clear is refused upstream — a scalar routing write always
+// DECLARES a route, and a route must carry a hostname. The route set is the
+// one write that removes a route without naming a replacement: an explicit
+// array wins outright, the survivors are written verbatim, and the removed
+// route is simply absent. ownedPort is the port the configuration published
+// for its domain — the key the set is stored under. Routes on other ports
+// were authored elsewhere and this configuration must not remove them; with
+// none of those the result is [] — the internal-only service.
+func remainingRoutesJSON(live *client.Service, ownedPort *string) (json.RawMessage, error) {
+	if len(live.PublicEndpoints) == 0 {
+		return json.RawMessage("[]"), nil
+	}
+	var routes []map[string]any
+	if err := json.Unmarshal(live.PublicEndpoints, &routes); err != nil {
+		return nil, fmt.Errorf("the service's route set is malformed: %w", err)
+	}
+	survivors := make([]map[string]any, 0, len(routes))
+	for _, route := range routes {
+		routePort, ok := route["port"]
+		if ok && ownedPort != nil && portMatches(routePort, *ownedPort) {
+			continue // this configuration's route
+		}
+		survivors = append(survivors, route)
+	}
+	encoded, err := json.Marshal(survivors)
+	if err != nil {
+		return nil, err
+	}
+	return encoded, nil
+}
+
+// portMatches compares a route-set entry's port with the scalar exposed
+// port. The set stores numbers; the column stores a string.
+func portMatches(routePort any, ownedPort string) bool {
+	switch value := routePort.(type) {
+	case float64:
+		parsed, err := strconv.ParseFloat(ownedPort, 64)
+		return err == nil && value == parsed
+	case string:
+		return value == ownedPort
+	default:
+		return false
+	}
 }
 
 // ownedFieldsDiffer names the fields the configuration sets on which the

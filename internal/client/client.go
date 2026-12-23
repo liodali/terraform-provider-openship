@@ -352,11 +352,16 @@ type Service struct {
 	// Routing as stored. Read for comparison only: the provider owns the
 	// domain while custom_domain is configured and never adopts one set
 	// elsewhere.
-	Exposed      bool      `json:"exposed"`
-	ExposedPort  *string   `json:"exposedPort"`
-	CustomDomain *string   `json:"customDomain"`
-	DomainType   *string   `json:"domainType"`
-	Volumes      []*string `json:"volumes"`
+	Exposed      bool    `json:"exposed"`
+	ExposedPort  *string `json:"exposedPort"`
+	CustomDomain *string `json:"customDomain"`
+	DomainType   *string `json:"domainType"`
+	// The route set as stored (the scalar fields above are its primary,
+	// projected by the API). Read verbatim so a clear can write the set
+	// back minus the provider's own route, preserving routes configured
+	// elsewhere.
+	PublicEndpoints json.RawMessage `json:"publicEndpoints"`
+	Volumes         []*string       `json:"volumes"`
 }
 
 // CreateServiceBody is the POST /projects/:projectId/services payload.
@@ -442,6 +447,10 @@ type UpdateServiceBody struct {
 	DomainType   json.RawMessage `json:"domainType,omitempty"`
 	CustomDomain json.RawMessage `json:"customDomain,omitempty"`
 	ExposedPort  json.RawMessage `json:"exposedPort,omitempty"`
+	// The route set. An explicit array wins outright upstream and is the
+	// one write that removes a route without declaring a replacement (a
+	// scalar clear is refused: every named route must carry a hostname).
+	PublicEndpoints json.RawMessage `json:"publicEndpoints,omitempty"`
 }
 
 // UpdateService patches only OpenTofu-owned fields. A list the configuration

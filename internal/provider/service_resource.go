@@ -375,8 +375,26 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 	// left the configuration. Never touches keys this configuration never owned.
 	patch.Environment = environmentPatch(&desired, &state)
 	// Routing: written only when the configured domain was added, changed or
-	// removed. Never touches a domain this configuration never owned.
+	// removed. Never touches a domain this configuration never owns.
 	if routing, needed := routingPatch(&desired, &state, true); needed {
+		if desired.CustomDomain.IsNull() {
+			// A clear names no replacement route, and a scalar clear is
+			// refused upstream ("a free route needs a subdomain"). The
+			// route set is the one write that removes a route without
+			// declaring another: send the live set minus this
+			// configuration's route, so routes configured elsewhere survive.
+			live, err := r.client.GetService(ctx, state.ProjectID.ValueString(), state.ID.ValueString())
+			if err != nil {
+				response.Diagnostics.AddError("Unable to refresh openship_service", "clearing the domain needs the live route set: "+err.Error())
+				return
+			}
+			remaining, err := remainingRoutesJSON(live, exposedPortString(&state))
+			if err != nil {
+				response.Diagnostics.AddError("Unable to update openship_service", err.Error())
+				return
+			}
+			routing.PublicEndpoints = remaining
+		}
 		applyRouting(&patch, routing)
 	}
 

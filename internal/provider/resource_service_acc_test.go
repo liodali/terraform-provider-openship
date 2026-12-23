@@ -230,11 +230,24 @@ resource "openship_service" "test" {
 				ResourceName:      "openship_service.test",
 				ImportState:       true,
 				ImportStateIdFunc: serviceCompositeID("openship_service.test"),
-				// custom_domain is not read back from the platform — a domain
-				// is owned only while it is configured — so an import starts
-				// without it and the next plan re-saves it.
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"environment", "custom_domain"},
+				// An import adopts no routing. custom_domain is owned only
+				// while it is configured (a dashboard-configured domain is
+				// never adopted), and the import cannot tell the two apart —
+				// so it starts without it and the next plan re-saves it.
+				// exposed_port is paired with it (they are set together) and
+				// the domain/SSL observations are derived from it, so they
+				// all start empty the same way.
+				ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{
+					"environment",
+					"custom_domain",
+					"exposed_port",
+					"domain_status",
+					"domain_verified",
+					"ssl_status",
+					"ssl_issuer",
+					"ssl_expires_at",
+				},
 			},
 			{
 				// Taking the hostname out of the configuration un-routes it.

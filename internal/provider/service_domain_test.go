@@ -39,10 +39,11 @@ func apiServiceWith(domain, port string, exposed bool) *client.Service {
 func routingJSON(t *testing.T, patch client.UpdateServiceBody) map[string]any {
 	t.Helper()
 	encoded, err := json.Marshal(client.UpdateServiceBody{
-		Exposed:      patch.Exposed,
-		DomainType:   patch.DomainType,
-		CustomDomain: patch.CustomDomain,
-		ExposedPort:  patch.ExposedPort,
+		Exposed:         patch.Exposed,
+		DomainType:      patch.DomainType,
+		CustomDomain:    patch.CustomDomain,
+		ExposedPort:     patch.ExposedPort,
+		PublicEndpoints: patch.PublicEndpoints,
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -156,9 +157,12 @@ func TestRoutingPatch(t *testing.T) {
 		{
 			name: "domain removed",
 			plan: serviceModelWith("", 0),
-			// Prior state proves this configuration owned it.
+			// Prior state proves this configuration owned it. The route
+			// set that actually removes the route is attached by Update
+			// from the live row (see remainingRoutesJSON); the scalar part
+			// closes the exposure and releases the hostname.
 			current: serviceModelWith("weather.example.com", 8000), mayClear: true,
-			want: map[string]any{"exposed": false, "domainType": "free", "customDomain": nil},
+			want: map[string]any{"exposed": false, "customDomain": nil},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -179,6 +183,64 @@ func TestRoutingPatch(t *testing.T) {
 		})
 	}
 }
+
+// TestRemainingRoutesJSON covers the clear-side route set: the provider's
+// route (the one on the port it published for its domain) goes, routes
+// configured elsewhere stay, and an empty set comes back as [] — the
+// internal-only service.
+func TestRemainingRoutesJSON(t *testing.T) {
+	live := func(set string) *client.Service {
+		return &client.Service{PublicEndpoints: json.RawMessage(set)}
+	}
+
+	got, err := remainingRoutesJSON(live(`[]`), nil)
+	if err != nil || string(got) != "[]" {
+		t.Errorf("empty set: remaining = %s, err = %v; want []", got, err)
+	}
+	got, err = remainingRoutesJSON(&client.Service{}, strPtr("80"))
+	if err != nil || string(got) != "[]" {
+		t.Errorf("no set at all: remaining = %s, err = %v; want []", got, err)
+	}
+
+	// The ordinary case: the provider's route is the only one.
+	got, err = remainingRoutesJSON(live(`[{"port":80,"domainType":"custom","customDomain":"weather.example.com"}]`), strPtr("80"))
+	if err != nil || string(got) != "[]" {
+		t.Errorf("only the provider's route: remaining = %s, err = %v; want []", got, err)
+	}
+
+	// A route on another port survives verbatim — it belongs to someone
+	// else. The set stores the port as a number.
+	got, err = remainingRoutesJSON(live(`[
+		{"port":80,"domainType":"custom","customDomain":"weather.example.com"},
+		{"port":8080,"domainType":"custom","customDomain":"admin.example.com"}
+	]`), strPtr("80"))
+	if err != nil {
+		t.Fatalf("survivor: %v", err)
+	}
+	var routes []map[string]any
+	if err := json.Unmarshal(got, &routes); err != nil {
+		t.Fatalf("remaining is not a list: %v (%s)", err, got)
+	}
+	if len(routes) != 1 || routes[0]["customDomain"] != "admin.example.com" {
+		t.Errorf("remaining = %s; want only the foreign route on 8080", got)
+	}
+
+	// A string form of the port matches the number form.
+	got, err = remainingRoutesJSON(live(`[{"port":"80"},{"port":81}]`), strPtr("80"))
+	if err != nil {
+		t.Fatalf("string port: %v", err)
+	}
+	if err := json.Unmarshal(got, &routes); err != nil || len(routes) != 1 || routes[0]["port"] != float64(81) {
+		t.Errorf("remaining = %s; want only port 81", got)
+	}
+
+	// A malformed set is an error, not a silent wipe.
+	if _, err := remainingRoutesJSON(live(`{"not":"a list"}`), strPtr("80")); err == nil {
+		t.Errorf("a malformed route set must be reported, not wiped")
+	}
+}
+
+func strPtr(value string) *string { return &value }
 
 func TestServiceRequestBodyRouting(t *testing.T) {
 	body := serviceRequestBody(serviceModelWith("", 0))
