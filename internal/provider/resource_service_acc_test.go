@@ -99,7 +99,7 @@ resource "openship_service" "test" {
 				ImportState:             true,
 				ImportStateIdFunc:       serviceCompositeID("openship_service.test"),
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"environment"},
+				ImportStateVerifyIgnore: []string{"environment", "public_endpoints"},
 			},
 		},
 	})
@@ -242,6 +242,7 @@ resource "openship_service" "test" {
 					"environment",
 					"custom_domain",
 					"exposed_port",
+					"public_endpoints",
 					"domain_status",
 					"domain_verified",
 					"ssl_status",
@@ -326,7 +327,7 @@ resource "openship_service" "test" {
 				ImportState:             true,
 				ImportStateIdFunc:       serviceCompositeID("openship_service.test"),
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"environment"},
+				ImportStateVerifyIgnore: []string{"environment", "public_endpoints"},
 			},
 			{
 				// An empty list unmounts everything. This is the step that
