@@ -154,8 +154,41 @@ resource "openship_service" "api" {
   for the same reason. The first plan after the import re-saves the domain
   if the configuration declares it.
 
-Free managed subdomains and additional public endpoints (one per port) are
-not managed by this provider; set them in the dashboard.
+## Additional public routes (multi-domain services)
+
+`public_endpoints` gives one service additional hostnames, one per container
+port — the multi-domain app case (an API on `api.example.com:3000` plus an
+actions endpoint on `actions.example.com:3211`):
+
+```hcl
+resource "openship_service" "app" {
+  // ...
+  custom_domain = "app.example.com"
+  exposed_port  = 3000
+
+  public_endpoints = [
+    { port = 3211, custom_domain = "actions.example.com" },
+  ]
+}
+```
+
+- The primary route stays `custom_domain`/`exposed_port`; `public_endpoints`
+  adds routes on **other** container ports. One route per port: a port
+  listed twice, or a port equal to `exposed_port`, is a configuration error.
+- Each hostname gets its own certificate at deploy time; its DNS must point
+  at the server first.
+- **Ownership works per route, matched by port.** Routes configured here are
+  owned: changed on the next apply, removed when dropped from the
+  configuration. Routes configured elsewhere on ports this resource never
+  named are left alone — and are invisible to this attribute on purpose.
+- The primary route must be configured (`custom_domain`/`exposed_port`) for
+  `public_endpoints` to be valid; removing the primary requires removing the
+  endpoints first.
+- Importing a service starts without its endpoints (they are owned only
+  while configured, like the primary domain) — the first plan re-saves them.
+
+Free managed subdomains on secondary routes are not supported (they are
+gated behind a managed edge this provider does not manage).
 
 ## Import
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -502,6 +503,18 @@ func applyService(model *serviceResourceModel, service *client.Service) {
 	if len(service.CommandArgv) > 0 || !model.CommandArgv.IsNull() {
 		model.CommandArgv = mirrorList(model.CommandArgv, service.CommandArgv)
 	}
+	// Additional public routes: mirror the live hostnames of the ports this
+	// configuration owns — drift becomes visible, and a route the platform
+	// dropped disappears from state so the next plan re-adds it. Ports this
+	// configuration never named are not adopted.
+	if !model.PublicEndpoints.IsNull() {
+		list, diags := mirrorOwnedEndpoints(context.Background(), model.PublicEndpoints, service.PublicEndpoints)
+		if !diags.HasError() {
+			model.PublicEndpoints = list
+		}
+		// On an unreadable route set, keep the configured value unchanged:
+		// fabricating null would plan a spurious removal of owned routes.
+	}
 	model.Readiness = applyReadiness(service.Advanced)
 }
 
@@ -515,6 +528,160 @@ func (r *serviceResource) refreshModel(ctx context.Context, diagnostics *diag.Di
 	}
 	applyService(model, service)
 	return service
+}
+
+// ─── Additional public routes (multi-route services) ─────────────────────────
+
+var publicEndpointAttrTypes = map[string]attr.Type{
+	"port":          types.Int64Type,
+	"custom_domain": types.StringType,
+}
+
+// endpointsFromModel reads the configured public_endpoints list into route
+// configs. Null ⇒ nil.
+func endpointsFromModel(ctx context.Context, list types.List) ([]publicEndpointConfig, diag.Diagnostics) {
+	if list.IsNull() || list.IsUnknown() {
+		return nil, nil
+	}
+	var models []publicEndpointModel
+	diags := list.ElementsAs(ctx, &models, false)
+	if diags.HasError() {
+		return nil, diags
+	}
+	configs := make([]publicEndpointConfig, 0, len(models))
+	for _, m := range models {
+		configs = append(configs, publicEndpointConfig{
+			Port:         m.Port.ValueInt64(),
+			CustomDomain: m.CustomDomain.ValueString(),
+		})
+	}
+	return configs, nil
+}
+
+// endpointsProblem returns the plan-time validation message for a
+// public_endpoints configuration, or "" when it is valid.
+func endpointsProblem(plan *serviceResourceModel, configs []publicEndpointConfig) string {
+	if len(configs) == 0 {
+		return ""
+	}
+	if !routingConfigured(plan) {
+		return "public_endpoints requires the primary route: set custom_domain and exposed_port too."
+	}
+	for _, ep := range configs {
+		if plan.ExposedPort.ValueInt64() == ep.Port {
+			return fmt.Sprintf("public_endpoints port %d is the primary route's port — the primary is custom_domain/exposed_port; public_endpoints is for additional ports.", ep.Port)
+		}
+	}
+	for i := range configs {
+		for j := i + 1; j < len(configs); j++ {
+			if configs[i].Port == configs[j].Port {
+				return fmt.Sprintf("public_endpoints has two routes on port %d — one route per port.", configs[i].Port)
+			}
+		}
+	}
+	return ""
+}
+
+// endpointsActive reports whether this apply involves the route set at all:
+// configured endpoints (either side), or a primary clear whose set entry
+// must be subtracted.
+func endpointsActive(plan, state *serviceResourceModel) bool {
+	return !plan.PublicEndpoints.IsNull() || !state.PublicEndpoints.IsNull() ||
+		(plan.CustomDomain.IsNull() && !state.CustomDomain.IsNull())
+}
+
+// mirrorOwnedEndpoints refreshes the configured routes' hostnames from the
+// live set: same port → the live hostname (drift becomes visible); a route
+// the platform dropped disappears from state, so the next plan re-adds it —
+// drift that repairs itself.
+func mirrorOwnedEndpoints(ctx context.Context, configList types.List, liveRaw json.RawMessage) (types.List, diag.Diagnostics) {
+	if configList.IsNull() || configList.IsUnknown() {
+		return configList, nil
+	}
+	var diags diag.Diagnostics
+	configs, d := endpointsFromModel(ctx, configList)
+	diags.Append(d...)
+	if diags.HasError() {
+		return configList, diags
+	}
+	live, err := parseEndpointSet(liveRaw)
+	if err != nil {
+		diags.AddError("Unable to read the service's route set", err.Error())
+		return configList, diags
+	}
+	models := make([]publicEndpointModel, 0, len(configs))
+	for _, cfg := range configs {
+		for _, entry := range live {
+			port, ok := entryPort(entry)
+			if ok && port == cfg.Port {
+				models = append(models, publicEndpointModel{
+					Port:         types.Int64Value(cfg.Port),
+					CustomDomain: types.StringValue(stringField(entry, "customDomain")),
+				})
+				break
+			}
+		}
+	}
+	list, d := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: publicEndpointAttrTypes}, models)
+	diags.Append(d...)
+	return list, diags
+}
+
+// endpointsPatch builds the route set this apply must write, given the plan,
+// the prior state, and the live row.
+//
+//   - the configured primary is always upsert first (its values project over
+//     the scalar columns — ordering is the whole game with route sets);
+//   - configured secondary routes are upserted;
+//   - routes the prior state owned but the plan no longer has are removed;
+//   - the live primary's entry is removed when the plan moves or clears the
+//     primary (the upsert above re-adds it at the new address);
+//   - every other live entry is preserved verbatim.
+//
+// Returns (nil, false, nil) when the live set already matches — no write.
+func endpointsPatch(
+	plan *serviceResourceModel,
+	state *serviceResourceModel, // nil on create: no prior state owns anything
+	live *client.Service,
+) (json.RawMessage, bool, diag.Diagnostics) {
+	ctx := context.Background()
+	var diags diag.Diagnostics
+	planEPs, d := endpointsFromModel(ctx, plan.PublicEndpoints)
+	diags.Append(d...)
+	var stateEPs []publicEndpointConfig
+	if state != nil {
+		var d2 diag.Diagnostics
+		stateEPs, d2 = endpointsFromModel(ctx, state.PublicEndpoints)
+		diags.Append(d2...)
+	}
+	if diags.HasError() {
+		return nil, false, diags
+	}
+
+	removePorts := map[int64]bool{}
+	for _, ep := range stateEPs {
+		removePorts[ep.Port] = true
+	}
+	upserts := make([]map[string]any, 0, 1+len(planEPs))
+	if routingConfigured(plan) {
+		upserts = append(upserts, entryJSON(plan.ExposedPort.ValueInt64(), plan.CustomDomain.ValueString()))
+	} else if live.ExposedPort != nil {
+		// The primary is being cleared: its live entry must leave the set
+		// with everything else this configuration owned.
+		if port, err := strconv.ParseInt(*live.ExposedPort, 10, 64); err == nil {
+			removePorts[port] = true
+		}
+	}
+	for _, ep := range planEPs {
+		upserts = append(upserts, entryJSON(ep.Port, ep.CustomDomain))
+	}
+
+	set, changed, err := mergeEndpointSet(live.PublicEndpoints, removePorts, upserts)
+	if err != nil {
+		diags.AddError("Unable to merge the service's route set", err.Error())
+		return nil, false, diags
+	}
+	return set, changed, diags
 }
 
 // ─── Convergence after a write ───────────────────────────────────────────────
@@ -560,54 +727,6 @@ func applyRouting(patch *client.UpdateServiceBody, routing client.UpdateServiceB
 	patch.PublicEndpoints = routing.PublicEndpoints
 }
 
-// remainingRoutesJSON returns the service's live route set minus this
-// configuration's route, as the JSON array to write back on a clear.
-//
-// A scalar clear is refused upstream — a scalar routing write always
-// DECLARES a route, and a route must carry a hostname. The route set is the
-// one write that removes a route without naming a replacement: an explicit
-// array wins outright, the survivors are written verbatim, and the removed
-// route is simply absent. ownedPort is the port the configuration published
-// for its domain — the key the set is stored under. Routes on other ports
-// were authored elsewhere and this configuration must not remove them; with
-// none of those the result is [] — the internal-only service.
-func remainingRoutesJSON(live *client.Service, ownedPort *string) (json.RawMessage, error) {
-	if len(live.PublicEndpoints) == 0 {
-		return json.RawMessage("[]"), nil
-	}
-	var routes []map[string]any
-	if err := json.Unmarshal(live.PublicEndpoints, &routes); err != nil {
-		return nil, fmt.Errorf("the service's route set is malformed: %w", err)
-	}
-	survivors := make([]map[string]any, 0, len(routes))
-	for _, route := range routes {
-		routePort, ok := route["port"]
-		if ok && ownedPort != nil && portMatches(routePort, *ownedPort) {
-			continue // this configuration's route
-		}
-		survivors = append(survivors, route)
-	}
-	encoded, err := json.Marshal(survivors)
-	if err != nil {
-		return nil, err
-	}
-	return encoded, nil
-}
-
-// portMatches compares a route-set entry's port with the scalar exposed
-// port. The set stores numbers; the column stores a string.
-func portMatches(routePort any, ownedPort string) bool {
-	switch value := routePort.(type) {
-	case float64:
-		parsed, err := strconv.ParseFloat(ownedPort, 64)
-		return err == nil && value == parsed
-	case string:
-		return value == ownedPort
-	default:
-		return false
-	}
-}
-
 // ownedFieldsDiffer names the fields the configuration sets on which the
 // platform's view does not match it. A field the configuration leaves unset
 // is never a difference, whatever the platform holds: it belongs to someone
@@ -625,6 +744,13 @@ func ownedFieldsDiffer(current, desired *serviceResourceModel) []string {
 	}
 	if !desired.Volumes.IsNull() && !current.Volumes.Equal(desired.Volumes) {
 		differences = append(differences, "volumes")
+	}
+	// Additional public routes: `current` was already mirrored to carry the
+	// live values of the ports this configuration owns, so a plain equality
+	// is exactly the convergence question. Routes on other ports never
+	// entered `current` and can never cause a difference.
+	if !desired.PublicEndpoints.IsNull() && !current.PublicEndpoints.Equal(desired.PublicEndpoints) {
+		differences = append(differences, "public_endpoints")
 	}
 	if !desired.Command.IsNull() && !current.Command.Equal(desired.Command) {
 		differences = append(differences, "command")

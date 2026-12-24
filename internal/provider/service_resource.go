@@ -54,6 +54,13 @@ type readinessModel struct {
 	OnFailure            types.String `tfsdk:"on_failure"`
 }
 
+// publicEndpointModel is one additional public route: a container port and
+// the hostname served on it.
+type publicEndpointModel struct {
+	Port         types.Int64  `tfsdk:"port"`
+	CustomDomain types.String `tfsdk:"custom_domain"`
+}
+
 type serviceResourceModel struct {
 	ID          types.String `tfsdk:"id"`
 	ProjectID   types.String `tfsdk:"project_id"`
@@ -75,6 +82,11 @@ type serviceResourceModel struct {
 	CustomDomain types.String `tfsdk:"custom_domain"`
 	ExposedPort  types.Int64  `tfsdk:"exposed_port"`
 
+	// Additional public routes (one per container port). Owned while
+	// configured, like the primary domain; routes on ports this attribute
+	// never named are left alone.
+	PublicEndpoints types.List `tfsdk:"public_endpoints"`
+
 	// Observed from the platform, never planned.
 	DomainStatus   types.String `tfsdk:"domain_status"`
 	DomainVerified types.Bool   `tfsdk:"domain_verified"`
@@ -94,9 +106,10 @@ func (r *serviceResource) Metadata(_ context.Context, request resource.MetadataR
 // observations such as container IDs (they would turn out-of-band dashboard
 // activity into permanent plans).
 //
-// Domains are the one routing field that is owned: custom_domain, while it is
-// configured. The platform's free managed subdomains and additional public
-// endpoints (one per port) stay dashboard-owned.
+// Routing fields that are owned while configured: the primary custom_domain
+// and the additional public routes in public_endpoints. The platform's free
+// managed subdomains stay dashboard-owned (self-hosted deployments gate free
+// routes behind an edge this provider does not manage).
 //
 // NOTE: plan §3's sketch used `container_port = 3000`; the implemented
 // attribute is `ports` in compose syntax ("3000:80"), matching the upstream
@@ -168,6 +181,25 @@ func (r *serviceResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"exposed_port": schema.Int64Attribute{
 				Optional:    true,
 				Description: "Container port the hostname routes to. Required together with custom_domain.",
+			},
+			"public_endpoints": schema.ListNestedAttribute{
+				Optional: true,
+				Description: "Additional public routes beyond the primary custom_domain — one entry per container port, each served " +
+					"on its own hostname (multi-domain apps). Requires custom_domain/exposed_port (the primary route); an entry's port " +
+					"must differ from exposed_port. Routes configured here are owned by this resource — routes configured elsewhere " +
+					"on other ports are left alone, and each hostname gets its own certificate at deploy time.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"port": schema.Int64Attribute{
+							Required:    true,
+							Description: "Container port this route serves.",
+						},
+						"custom_domain": schema.StringAttribute{
+							Required:    true,
+							Description: "Full hostname bound to this port. Its DNS must point at the server; a certificate is requested at deploy.",
+						},
+					},
+				},
 			},
 			"domain_status": schema.StringAttribute{
 				Computed:    true,
@@ -263,6 +295,15 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 		response.Diagnostics.AddError("Invalid volume configuration", problem)
 		return
 	}
+	planEPs, d := endpointsFromModel(ctx, plan.PublicEndpoints)
+	response.Diagnostics.Append(d...)
+	if response.Diagnostics.HasError() {
+		return
+	}
+	if problem := endpointsProblem(&plan, planEPs); problem != "" {
+		response.Diagnostics.AddError("Invalid public_endpoints configuration", problem)
+		return
+	}
 
 	body := serviceRequestBody(&plan)
 	existing, err := r.findServiceByName(ctx, plan.ProjectID.ValueString(), plan.Name.ValueString())
@@ -294,6 +335,18 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 				return
 			}
 		}
+		// Additional public routes: upsert only — without prior state,
+		// nothing proves any other route is this configuration's to remove.
+		if set, changed, d := endpointsPatch(&plan, nil, existing); d.HasError() {
+			response.Diagnostics.Append(d...)
+			return
+		} else if changed {
+			p := client.UpdateServiceBody{PublicEndpoints: set}
+			if _, err := r.client.UpdateService(ctx, plan.ProjectID.ValueString(), existing.ID, p); err != nil {
+				response.Diagnostics.AddError("Unable to update openship_service public endpoints", err.Error())
+				return
+			}
+		}
 	} else {
 		created, err := r.client.CreateService(ctx, plan.ProjectID.ValueString(), *body)
 		if err != nil {
@@ -301,6 +354,25 @@ func (r *serviceResource) Create(ctx context.Context, request resource.CreateReq
 			return
 		}
 		plan.ID = types.StringValue(created.ID)
+		// Additional public routes: written before the deploy so the rollout
+		// registers every hostname with its certificate.
+		if !plan.PublicEndpoints.IsNull() {
+			live, err := r.client.GetService(ctx, plan.ProjectID.ValueString(), created.ID)
+			if err != nil {
+				response.Diagnostics.AddError("Unable to refresh openship_service", err.Error())
+				return
+			}
+			if set, changed, d := endpointsPatch(&plan, nil, live); d.HasError() {
+				response.Diagnostics.Append(d...)
+				return
+			} else if changed {
+				p := client.UpdateServiceBody{PublicEndpoints: set}
+				if _, err := r.client.UpdateService(ctx, plan.ProjectID.ValueString(), created.ID, p); err != nil {
+					response.Diagnostics.AddError("Unable to update openship_service public endpoints", err.Error())
+					return
+				}
+			}
+		}
 	}
 
 	// Persist-then-converge: the row exists; the deployment must now succeed
@@ -364,6 +436,15 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 		response.Diagnostics.AddError("Invalid volume configuration", problem)
 		return
 	}
+	planEPs, d := endpointsFromModel(ctx, plan.PublicEndpoints)
+	response.Diagnostics.Append(d...)
+	if response.Diagnostics.HasError() {
+		return
+	}
+	if problem := endpointsProblem(&plan, planEPs); problem != "" {
+		response.Diagnostics.AddError("Invalid public_endpoints configuration", problem)
+		return
+	}
 
 	// The first write. deployAndConverge then deploys, and writes again if a
 	// rollout of a sibling service has meanwhile replayed an older row over
@@ -377,25 +458,27 @@ func (r *serviceResource) Update(ctx context.Context, request resource.UpdateReq
 	// Routing: written only when the configured domain was added, changed or
 	// removed. Never touches a domain this configuration never owns.
 	if routing, needed := routingPatch(&desired, &state, true); needed {
-		if desired.CustomDomain.IsNull() {
-			// A clear names no replacement route, and a scalar clear is
-			// refused upstream ("a free route needs a subdomain"). The
-			// route set is the one write that removes a route without
-			// declaring another: send the live set minus this
-			// configuration's route, so routes configured elsewhere survive.
-			live, err := r.client.GetService(ctx, state.ProjectID.ValueString(), state.ID.ValueString())
-			if err != nil {
-				response.Diagnostics.AddError("Unable to refresh openship_service", "clearing the domain needs the live route set: "+err.Error())
-				return
-			}
-			remaining, err := remainingRoutesJSON(live, exposedPortString(&state))
-			if err != nil {
-				response.Diagnostics.AddError("Unable to update openship_service", err.Error())
-				return
-			}
-			routing.PublicEndpoints = remaining
-		}
 		applyRouting(&patch, routing)
+	}
+
+	// Route-set maintenance: additional public routes (multi-route services)
+	// and the set subtraction a primary clear requires. A route set overrides
+	// the scalar routing columns from its FIRST entry, so whenever one is
+	// written it carries the configured primary as entry [0].
+	if endpointsActive(&desired, &state) {
+		live, err := r.client.GetService(ctx, state.ProjectID.ValueString(), state.ID.ValueString())
+		if err != nil {
+			response.Diagnostics.AddError("Unable to refresh openship_service", err.Error())
+			return
+		}
+		set, changed, d := endpointsPatch(&desired, &state, live)
+		response.Diagnostics.Append(d...)
+		if response.Diagnostics.HasError() {
+			return
+		}
+		if changed {
+			patch.PublicEndpoints = set
+		}
 	}
 
 	if _, err := r.client.UpdateService(ctx, state.ProjectID.ValueString(), state.ID.ValueString(), patch); err != nil {
