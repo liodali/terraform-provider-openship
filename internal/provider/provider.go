@@ -153,5 +153,7 @@ func (p *OpenshipProvider) Resources(_ context.Context) []func() resource.Resour
 	return []func() resource.Resource{
 		NewProjectResource,
 		NewServiceResource,
+		NewBackupDestinationResource,
+		NewBackupPolicyResource,
 	}
 }
