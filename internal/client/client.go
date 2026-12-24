@@ -688,8 +688,11 @@ type BackupDestination struct {
 }
 
 // BackupDestinationWrite carries destination fields. Nil fields are omitted:
-// on PATCH the platform preserves omitted credentials and settings.
+// on PATCH the platform preserves omitted credentials and settings, and
+// rejects unknown fields — which is why `kind` exists only on create (it is
+// immutable).
 type BackupDestinationWrite struct {
+	Kind              *string `json:"kind,omitempty"`
 	Name              *string `json:"name,omitempty"`
 	Endpoint          *string `json:"endpoint,omitempty"`
 	Region            *string `json:"region,omitempty"`
