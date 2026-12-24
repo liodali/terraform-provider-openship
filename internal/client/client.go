@@ -659,3 +659,190 @@ func (c *Client) GetDeploymentLog(ctx context.Context, id string, tail int) ([]D
 	}
 	return wrapped.Data, nil
 }
+
+// ─── Backups ─────────────────────────────────────────────────────────────────
+//
+// Destinations are org-owned and hold credentials the API never returns
+// (presence flags only): credential fields are write-only and live in the
+// provider's state, which is why they are sensitive attributes. Policies are
+// project-owned; at most one active policy per (project, service) — the
+// serviceId-less row is the project default.
+
+type BackupDestination struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"`
+	Endpoint        *string  `json:"endpoint"`
+	Region          *string  `json:"region"`
+	Bucket          *string  `json:"bucket"`
+	PathPrefix      *string  `json:"pathPrefix"`
+	SSHHost         *string  `json:"sshHost"`
+	SSHPort         *float64 `json:"sshPort"`
+	SSHUser         *string  `json:"sshUser"`
+	ServerID        *string  `json:"serverId"`
+	LastVerifiedAt  *string  `json:"lastVerifiedAt"`
+	LastVerifyError *string  `json:"lastVerifyError"`
+	IsDefault       bool     `json:"isDefault"`
+	CreatedAt       string   `json:"createdAt"`
+	UpdatedAt       string   `json:"updatedAt"`
+}
+
+// BackupDestinationWrite carries destination fields. Nil fields are omitted:
+// on PATCH the platform preserves omitted credentials and settings.
+type BackupDestinationWrite struct {
+	Name              *string `json:"name,omitempty"`
+	Endpoint          *string `json:"endpoint,omitempty"`
+	Region            *string `json:"region,omitempty"`
+	Bucket            *string `json:"bucket,omitempty"`
+	PathPrefix        *string `json:"pathPrefix,omitempty"`
+	SSHHost           *string `json:"sshHost,omitempty"`
+	SSHPort           *int64  `json:"sshPort,omitempty"`
+	SSHUser           *string `json:"sshUser,omitempty"`
+	ServerID          *string `json:"serverId,omitempty"`
+	AccessKeyID       *string `json:"accessKeyId,omitempty"`
+	SecretAccessKey   *string `json:"secretAccessKey,omitempty"`
+	SFTPPassword      *string `json:"sftpPassword,omitempty"`
+	SFTPPrivateKey    *string `json:"sftpPrivateKey,omitempty"`
+	SFTPKeyPassphrase *string `json:"sftpKeyPassphrase,omitempty"`
+	IsDefault         *bool   `json:"isDefault,omitempty"`
+}
+
+func (c *Client) CreateBackupDestination(ctx context.Context, body *BackupDestinationWrite) (*BackupDestination, error) {
+	var wrapped envelope[BackupDestination]
+	if err := c.do(ctx, http.MethodPost, "/backup-destinations", body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+func (c *Client) GetBackupDestination(ctx context.Context, id string) (*BackupDestination, error) {
+	var wrapped envelope[BackupDestination]
+	if err := c.do(ctx, http.MethodGet, "/backup-destinations/"+url.PathEscape(id), nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+func (c *Client) UpdateBackupDestination(ctx context.Context, id string, body *BackupDestinationWrite) (*BackupDestination, error) {
+	var wrapped envelope[BackupDestination]
+	if err := c.do(ctx, http.MethodPatch, "/backup-destinations/"+url.PathEscape(id), body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+func (c *Client) DeleteBackupDestination(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/backup-destinations/"+url.PathEscape(id), nil, nil)
+}
+
+type BackupPolicy struct {
+	ID                 string          `json:"id"`
+	SourceKind         string          `json:"sourceKind"`
+	ProjectID          *string         `json:"projectId"`
+	ServiceID          *string         `json:"serviceId"`
+	DestinationID      string          `json:"destinationId"`
+	Enabled            bool            `json:"enabled"`
+	CronExpression     *string         `json:"cronExpression"`
+	TriggerOnPreDeploy bool            `json:"triggerOnPreDeploy"`
+	RetainCount        *int64          `json:"retainCount"`
+	RetainDays         *int64          `json:"retainDays"`
+	PayloadKind        string          `json:"payloadKind"`
+	PayloadConfig      *map[string]any `json:"payloadConfig"`
+	PreHook            *string         `json:"preHook"`
+	PostHook           *string         `json:"postHook"`
+	WebhookToken       *string         `json:"webhookToken"`
+	CreatedAt          string          `json:"createdAt"`
+	UpdatedAt          string          `json:"updatedAt"`
+}
+
+// BackupPolicyWrite carries policy fields. Nil fields are omitted: PATCH
+// preserves omitted settings. serviceId exists on CREATE only — a policy
+// cannot move between services.
+type BackupPolicyWrite struct {
+	ServiceID          *string        `json:"serviceId,omitempty"`
+	CronExpression     *string        `json:"cronExpression,omitempty"`
+	TriggerOnPreDeploy *bool          `json:"triggerOnPreDeploy,omitempty"`
+	RetainCount        *int64         `json:"retainCount,omitempty"`
+	RetainDays         *int64         `json:"retainDays,omitempty"`
+	PayloadKind        *string        `json:"payloadKind,omitempty"`
+	PayloadConfig      map[string]any `json:"payloadConfig,omitempty"`
+	PreHook            *string        `json:"preHook,omitempty"`
+	PostHook           *string        `json:"postHook,omitempty"`
+	Enabled            *bool          `json:"enabled,omitempty"`
+	DestinationID      *string        `json:"destinationId,omitempty"`
+}
+
+func (c *Client) CreateBackupPolicy(ctx context.Context, projectID string, body *BackupPolicyWrite) (*BackupPolicy, error) {
+	var wrapped envelope[BackupPolicy]
+	if err := c.do(ctx, http.MethodPost, "/projects/"+url.PathEscape(projectID)+"/backup-policies", body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+func (c *Client) ListBackupPolicies(ctx context.Context, projectID string) ([]BackupPolicy, error) {
+	var wrapped envelope[[]BackupPolicy]
+	if err := c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(projectID)+"/backup-policies", nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return wrapped.Data, nil
+}
+
+func (c *Client) UpdateBackupPolicy(ctx context.Context, policyID string, body *BackupPolicyWrite) (*BackupPolicy, error) {
+	var wrapped envelope[BackupPolicy]
+	if err := c.do(ctx, http.MethodPatch, "/backup-policies/"+url.PathEscape(policyID), body, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
+
+func (c *Client) DeleteBackupPolicy(ctx context.Context, policyID string) error {
+	return c.do(ctx, http.MethodDelete, "/backup-policies/"+url.PathEscape(policyID), nil, nil)
+}
+
+type BackupRun struct {
+	ID           string  `json:"id"`
+	PolicyID     *string `json:"policyId"`
+	ServiceID    *string `json:"serviceId"`
+	Status       string  `json:"status"`
+	StartedAt    *string `json:"startedAt"`
+	FinishedAt   *string `json:"finishedAt"`
+	ErrorMessage *string `json:"errorMessage"`
+}
+
+// TriggerBackupPolicyRun starts an on-demand run and returns its run ID.
+// Accepted is not completed: poll GetBackupRun until a terminal status.
+func (c *Client) TriggerBackupPolicyRun(ctx context.Context, policyID string, serviceID *string) (string, error) {
+	body := struct {
+		ServiceID *string `json:"serviceId,omitempty"`
+	}{ServiceID: serviceID}
+	var wrapped envelope[struct {
+		RunID  string   `json:"runId"`
+		RunIDs []string `json:"runIds"`
+	}]
+	if err := c.do(ctx, http.MethodPost, "/backup-policies/"+url.PathEscape(policyID)+"/run", body, &wrapped); err != nil {
+		return "", err
+	}
+	if wrapped.Data.RunID != "" {
+		return wrapped.Data.RunID, nil
+	}
+	if len(wrapped.Data.RunIDs) > 0 {
+		return wrapped.Data.RunIDs[0], nil
+	}
+	return "", fmt.Errorf("the backup run was accepted but no run id came back")
+}
+
+// TerminalBackupRunStatuses mirrors the orchestrator's terminal set.
+func TerminalBackupRunStatuses() map[string]bool {
+	return map[string]bool{
+		"succeeded": true, "failed": true, "cancelled": true, "server_error": true,
+	}
+}
+
+func (c *Client) GetBackupRun(ctx context.Context, runID string) (*BackupRun, error) {
+	var wrapped envelope[BackupRun]
+	if err := c.do(ctx, http.MethodGet, "/backup-runs/"+url.PathEscape(runID), nil, &wrapped); err != nil {
+		return nil, err
+	}
+	return &wrapped.Data, nil
+}
