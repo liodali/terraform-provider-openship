@@ -182,8 +182,12 @@ func kindProblem(kind types.String) string {
 // sent ONLY when their value changed against prior state — the API preserves
 // omitted credentials, and re-sending unchanged values would defeat the
 // write-only design (the platform never echoes them back for comparison).
-func writeBody(plan, state *backupDestinationModel, withCredentials bool) *client.BackupDestinationWrite {
+// includeKind: create requires it, PATCH rejects it (kind is immutable).
+func writeBody(plan, state *backupDestinationModel, withCredentials bool, includeKind bool) *client.BackupDestinationWrite {
 	body := &client.BackupDestinationWrite{}
+	if includeKind && !plan.Kind.IsNull() {
+		body.Kind = strPtr2(plan.Kind.ValueString())
+	}
 	if !plan.Name.IsNull() {
 		body.Name = strPtr2(plan.Name.ValueString())
 	}
@@ -287,7 +291,7 @@ func (r *backupDestinationResource) Create(ctx context.Context, request resource
 	}
 
 	var empty backupDestinationModel // no prior state: send everything configured
-	created, err := r.client.CreateBackupDestination(ctx, writeBody(&plan, &empty, true))
+	created, err := r.client.CreateBackupDestination(ctx, writeBody(&plan, &empty, true, true))
 	if err != nil {
 		response.Diagnostics.AddError("Unable to create openship_backup_destination", err.Error())
 		return
@@ -323,7 +327,7 @@ func (r *backupDestinationResource) Update(ctx context.Context, request resource
 		return
 	}
 
-	updated, err := r.client.UpdateBackupDestination(ctx, state.ID.ValueString(), writeBody(&plan, &state, true))
+	updated, err := r.client.UpdateBackupDestination(ctx, state.ID.ValueString(), writeBody(&plan, &state, true, false))
 	if err != nil {
 		response.Diagnostics.AddError("Unable to update openship_backup_destination", err.Error())
 		return
