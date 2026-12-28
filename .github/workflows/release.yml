@@ -43,3 +43,64 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPG_FINGERPRINT: ${{ secrets.GPG_FINGERPRINT }}
+
+  # The Pulumi plugin (pulumi/) rides the same tag, release channel and GPG
+  # key as the OpenTofu binary. Assets follow Pulumi's plugin download
+  # convention so `pluginDownloadURL: github://api.github.com/...` in
+  # pulumi/provider/info.go resolves without a registry:
+  #   pulumi-resource-openship-<tag>-<os>-<arch>.tar.gz
+  pulumi:
+    if: github.repository == 'liodali/terraform-provider-openship'
+    needs: release
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Schema + SDKs (TypeScript, Python, Go)
+        run: make -f pulumi/Makefile schema VERSION="${{ github.ref_name }}"
+
+      - name: Plugin archives (Pulumi download convention)
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          mkdir -p pulumi/dist/release
+          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            os="${platform%-*}"; arch="${platform##*-}"
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build \
+              -o "pulumi/dist/release/$platform/pulumi-resource-openship" \
+              -ldflags "-s -w -X main.version=$TAG" \
+              ./pulumi/provider/cmd/pulumi-resource-openship
+            tar -czf "pulumi/dist/release/pulumi-resource-openship-$TAG-$platform.tar.gz" \
+              -C "pulumi/dist/release/$platform" pulumi-resource-openship
+          done
+          # Schema + generated SDKs as convenience artifacts (zip the tree the
+          # pipeline generated; no node_modules is ever present in it).
+          cd pulumi && zip -qr "dist/release/pulumi-openship-sdk-$TAG.zip" sdk/nodejs sdk/python sdk/go sdk/schema
+
+      - name: Checksum + GPG signature
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          printf '%s' "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
+          cd pulumi/dist/release
+          sha256sum *.tar.gz *.zip > "pulumi-openship_${TAG}_SHA256SUMS"
+          gpg --batch --local-user "${{ secrets.GPG_FINGERPRINT }}" \
+            --output "pulumi-openship_${TAG}_SHA256SUMS.sig" \
+            --detach-sign "pulumi-openship_${TAG}_SHA256SUMS"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.ref_name }}" \
+            pulumi/dist/release/*.tar.gz \
+            pulumi/dist/release/*.zip \
+            pulumi/dist/release/pulumi-openship_*SHA256SUMS \
+            pulumi/dist/release/pulumi-openship_*SHA256SUMS.sig \
+            --clobber
