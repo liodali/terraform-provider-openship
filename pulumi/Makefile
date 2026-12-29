@@ -49,6 +49,9 @@ sdks: schema
 	cd pulumi && dist/pulumi-tfgen-openship nodejs -o sdk/nodejs
 	cd pulumi && dist/pulumi-tfgen-openship python -o sdk/python
 	cd pulumi && dist/pulumi-tfgen-openship go    -o sdk/go
+	# tfgen does not emit a go module for the SDK; write one so the generated
+	# package is importable as github.com/liodali/terraform-provider-openship/pulumi/sdk/go.
+	printf 'module github.com/liodali/terraform-provider-openship/pulumi/sdk/go\n\ngo 1.25\n\nrequire github.com/pulumi/pulumi/sdk/v3 %s\n' "$$(go list -m -f '{{.Version}}' github.com/pulumi/pulumi/sdk/v3)" > $(SDK)/go/go.mod
 	# Rust has no tfgen target; skipped by decision (no official Pulumi support).
 
 plugin:
@@ -79,6 +82,7 @@ verify: $(SDK)/nodejs/package.json
 	python3 -c "s=open('$(SDK)/python/setup.py').read(); want='VERSION = \"$(NPM_VERSION)\"'; print('python version line present:', want in s); sys.exit(0 if want in s else 1)"
 	@echo "python SDK: OK"
 	test -f $(SDK)/go/go.mod || { echo "FAIL: go go.mod missing"; exit 1; }
+	grep -q "^module github.com/liodali/terraform-provider-openship/pulumi/sdk/go" $(SDK)/go/go.mod || { echo "FAIL: go.mod has the wrong module path"; exit 1; }
 	test -d $(SDK)/go/openship || { echo "FAIL: go openship package dir missing"; exit 1; }
 	@echo "go SDK: OK"
 
