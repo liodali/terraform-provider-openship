@@ -17,6 +17,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
+      - name: Generate the Pulumi schema embeds
+        run: make -f pulumi/Makefile schema
+
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./...
