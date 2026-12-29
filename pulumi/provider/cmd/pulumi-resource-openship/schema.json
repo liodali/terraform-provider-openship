@@ -1,0 +1,960 @@
+{
+ "name": "openship",
+ "description": "A Pulumi provider for Openship: projects, services and backups on servers already connected to an Openship instance.",
+ "license": "Apache-2.0",
+ "attribution": "This Pulumi package is based on the [`openship` Terraform Provider](https://github.com/liodali/terraform-provider-openship).",
+ "pluginDownloadURL": "github://api.github.com/liodali/terraform-provider-openship",
+ "meta": {
+  "moduleFormat": "(.*)(?:/[^/]*)"
+ },
+ "language": {
+  "go": {
+   "importBasePath": "github.com/liodali/terraform-provider-openship/pulumi/sdk/go/openship",
+   "modulePath": "github.com/liodali/terraform-provider-openship/pulumi/sdk/go",
+   "generateExtraInputTypes": true,
+   "respectSchemaVersion": true
+  },
+  "nodejs": {
+   "packageName": "@liodali/pulumi-openship",
+   "packageDescription": "A Pulumi provider for Openship: projects, services and backups on servers already connected to an Openship instance.",
+   "readme": "> This provider is a derived work of the [Terraform Provider](https://github.com/liodali/terraform-provider-openship)\n> distributed under [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/). If you encounter a bug or missing feature,\n> please consult the source [`terraform-provider-openship` repo](https://github.com/liodali/terraform-provider-openship/issues).",
+   "compatibility": "tfbridge20",
+   "disableUnionOutputTypes": true
+  },
+  "python": {
+   "packageName": "pulumi_openship",
+   "readme": "> This provider is a derived work of the [Terraform Provider](https://github.com/liodali/terraform-provider-openship)\n> distributed under [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/). If you encounter a bug or missing feature,\n> please consult the source [`terraform-provider-openship` repo](https://github.com/liodali/terraform-provider-openship/issues).",
+   "compatibility": "tfbridge20",
+   "pyproject": {}
+  }
+ },
+ "config": {
+  "variables": {
+   "endpoint": {
+    "type": "string",
+    "description": "Openship instance base URL, e.g. https://openship.example.com (an optional /api suffix is normalized)."
+   },
+   "organizationId": {
+    "type": "string",
+    "description": "Openship organization the token is scoped to; sent as a fixed tenant scope on every request."
+   },
+   "token": {
+    "type": "string",
+    "description": "Scoped bearer token. Prefer omitting and exporting OPENSHIP_TOKEN in the runner environment instead.",
+    "secret": true
+   }
+  },
+  "defaults": [
+   "endpoint",
+   "organizationId"
+  ]
+ },
+ "types": {
+  "openship:index/ServicePublicEndpoint:ServicePublicEndpoint": {
+   "properties": {
+    "customDomain": {
+     "type": "string",
+     "description": "Full hostname bound to this port. Its DNS must point at the server; a certificate is requested at deploy.\n"
+    },
+    "port": {
+     "type": "integer",
+     "description": "Container port this route serves.\n"
+    }
+   },
+   "type": "object",
+   "required": [
+    "customDomain",
+    "port"
+   ]
+  },
+  "openship:index/ServiceReadiness:ServiceReadiness": {
+   "properties": {
+    "enabled": {
+     "type": "boolean",
+     "description": "Turn the gate on (a bare {} stays off).\n"
+    },
+    "onFailure": {
+     "type": "string",
+     "description": "\"warn\" (advisory) or \"fail\" (the provider-recommended default for gated deploys).\n"
+    },
+    "path": {
+     "type": "string",
+     "description": "HTTP path probed after start, e.g. /health.\n"
+    },
+    "port": {
+     "type": "integer",
+     "description": "Port the probe targets.\n"
+    },
+    "stabilization": {
+     "type": "boolean",
+     "description": "Wait for replica stabilization after the probe passes.\n"
+    },
+    "stabilizationSeconds": {
+     "type": "integer",
+     "description": "Stabilization window in seconds (1\u2013600).\n"
+    },
+    "timeoutSeconds": {
+     "type": "integer",
+     "description": "Probe budget in seconds (1\u2013600). A gate failure FAILS the deployment when<span pulumi-lang-nodejs=\" onFailure \" pulumi-lang-dotnet=\" OnFailure \" pulumi-lang-go=\" onFailure \" pulumi-lang-python=\" on_failure \" pulumi-lang-yaml=\" onFailure \" pulumi-lang-java=\" onFailure \" pulumi-lang-hcl=\" on_failure \"> onFailure </span>is fail.\n"
+    }
+   },
+   "type": "object"
+  }
+ },
+ "provider": {
+  "description": "The provider type for the openship package. By default, resources use package-wide configuration\nsettings, however an explicit `Provider` instance may be created and passed during resource\nconstruction to achieve fine-grained programmatic control over provider settings. See the\n[documentation](https://www.pulumi.com/docs/reference/programming-model/#providers) for more information.\n",
+  "properties": {
+   "endpoint": {
+    "type": "string",
+    "description": "Openship instance base URL, e.g. https://openship.example.com (an optional /api suffix is normalized)."
+   },
+   "organizationId": {
+    "type": "string",
+    "description": "Openship organization the token is scoped to; sent as a fixed tenant scope on every request."
+   },
+   "token": {
+    "type": "string",
+    "description": "Scoped bearer token. Prefer omitting and exporting OPENSHIP_TOKEN in the runner environment instead.",
+    "secret": true
+   }
+  },
+  "required": [
+   "endpoint",
+   "organizationId"
+  ],
+  "inputProperties": {
+   "endpoint": {
+    "type": "string",
+    "description": "Openship instance base URL, e.g. https://openship.example.com (an optional /api suffix is normalized)."
+   },
+   "organizationId": {
+    "type": "string",
+    "description": "Openship organization the token is scoped to; sent as a fixed tenant scope on every request."
+   },
+   "token": {
+    "type": "string",
+    "description": "Scoped bearer token. Prefer omitting and exporting OPENSHIP_TOKEN in the runner environment instead.",
+    "secret": true
+   }
+  },
+  "requiredInputs": [
+   "endpoint",
+   "organizationId"
+  ],
+  "methods": {
+   "terraformConfig": "pulumi:providers:openship/terraformConfig"
+  }
+ },
+ "resources": {
+  "openship:index/BackupDestination:BackupDestination": {
+   "properties": {
+    "accessKeyId": {
+     "type": "string",
+     "description": "S3 access key id (s3_compatible). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "bucket": {
+     "type": "string",
+     "description": "S3 bucket name (s3_compatible)."
+    },
+    "endpoint": {
+     "type": "string",
+     "description": "S3 endpoint URL (s3_compatible), e.g. https://s3.example.com."
+    },
+    "isDefault": {
+     "type": "boolean",
+     "description": "Surface as the default one-click target in the dashboard."
+    },
+    "kind": {
+     "type": "string",
+     "description": "One of: s3_compatible, sftp, openship_server, local, http_upload. Immutable \u2014 changing it replaces the destination."
+    },
+    "lastVerifiedAt": {
+     "type": "string",
+     "description": "When the platform last verified connectivity to this destination (RFC3339), if ever."
+    },
+    "name": {
+     "type": "string",
+     "description": "Display name, unique per organization."
+    },
+    "pathPrefix": {
+     "type": "string",
+     "description": "Key prefix under which backups are stored."
+    },
+    "region": {
+     "type": "string",
+     "description": "S3 region label (s3_compatible)."
+    },
+    "secretAccessKey": {
+     "type": "string",
+     "description": "S3 secret access key (s3_compatible). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "serverId": {
+     "type": "string",
+     "description": "Openship server id (openship_server kind): the destination reuses that server's SSH credentials."
+    },
+    "sftpKeyPassphrase": {
+     "type": "string",
+     "description": "SFTP private key passphrase (sftp). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "sftpPassword": {
+     "type": "string",
+     "description": "SFTP password (sftp). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "sftpPrivateKey": {
+     "type": "string",
+     "description": "SFTP private key (sftp). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "sshHost": {
+     "type": "string",
+     "description": "SFTP host (sftp)."
+    },
+    "sshPort": {
+     "type": "integer",
+     "description": "SFTP port (sftp)."
+    },
+    "sshUser": {
+     "type": "string",
+     "description": "SFTP user (sftp)."
+    }
+   },
+   "required": [
+    "isDefault",
+    "kind",
+    "lastVerifiedAt",
+    "name",
+    "sshPort"
+   ],
+   "inputProperties": {
+    "accessKeyId": {
+     "type": "string",
+     "description": "S3 access key id (s3_compatible). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "bucket": {
+     "type": "string",
+     "description": "S3 bucket name (s3_compatible)."
+    },
+    "endpoint": {
+     "type": "string",
+     "description": "S3 endpoint URL (s3_compatible), e.g. https://s3.example.com."
+    },
+    "isDefault": {
+     "type": "boolean",
+     "description": "Surface as the default one-click target in the dashboard."
+    },
+    "kind": {
+     "type": "string",
+     "description": "One of: s3_compatible, sftp, openship_server, local, http_upload. Immutable \u2014 changing it replaces the destination."
+    },
+    "name": {
+     "type": "string",
+     "description": "Display name, unique per organization."
+    },
+    "pathPrefix": {
+     "type": "string",
+     "description": "Key prefix under which backups are stored."
+    },
+    "region": {
+     "type": "string",
+     "description": "S3 region label (s3_compatible)."
+    },
+    "secretAccessKey": {
+     "type": "string",
+     "description": "S3 secret access key (s3_compatible). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "serverId": {
+     "type": "string",
+     "description": "Openship server id (openship_server kind): the destination reuses that server's SSH credentials."
+    },
+    "sftpKeyPassphrase": {
+     "type": "string",
+     "description": "SFTP private key passphrase (sftp). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "sftpPassword": {
+     "type": "string",
+     "description": "SFTP password (sftp). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "sftpPrivateKey": {
+     "type": "string",
+     "description": "SFTP private key (sftp). Write-only: never returned by the API.",
+     "secret": true
+    },
+    "sshHost": {
+     "type": "string",
+     "description": "SFTP host (sftp)."
+    },
+    "sshPort": {
+     "type": "integer",
+     "description": "SFTP port (sftp)."
+    },
+    "sshUser": {
+     "type": "string",
+     "description": "SFTP user (sftp)."
+    }
+   },
+   "requiredInputs": [
+    "kind",
+    "name"
+   ],
+   "stateInputs": {
+    "description": "Input properties used for looking up and filtering BackupDestination resources.\n",
+    "properties": {
+     "accessKeyId": {
+      "type": "string",
+      "description": "S3 access key id (s3_compatible). Write-only: never returned by the API.",
+      "secret": true
+     },
+     "bucket": {
+      "type": "string",
+      "description": "S3 bucket name (s3_compatible)."
+     },
+     "endpoint": {
+      "type": "string",
+      "description": "S3 endpoint URL (s3_compatible), e.g. https://s3.example.com."
+     },
+     "isDefault": {
+      "type": "boolean",
+      "description": "Surface as the default one-click target in the dashboard."
+     },
+     "kind": {
+      "type": "string",
+      "description": "One of: s3_compatible, sftp, openship_server, local, http_upload. Immutable \u2014 changing it replaces the destination."
+     },
+     "lastVerifiedAt": {
+      "type": "string",
+      "description": "When the platform last verified connectivity to this destination (RFC3339), if ever."
+     },
+     "name": {
+      "type": "string",
+      "description": "Display name, unique per organization."
+     },
+     "pathPrefix": {
+      "type": "string",
+      "description": "Key prefix under which backups are stored."
+     },
+     "region": {
+      "type": "string",
+      "description": "S3 region label (s3_compatible)."
+     },
+     "secretAccessKey": {
+      "type": "string",
+      "description": "S3 secret access key (s3_compatible). Write-only: never returned by the API.",
+      "secret": true
+     },
+     "serverId": {
+      "type": "string",
+      "description": "Openship server id (openship_server kind): the destination reuses that server's SSH credentials."
+     },
+     "sftpKeyPassphrase": {
+      "type": "string",
+      "description": "SFTP private key passphrase (sftp). Write-only: never returned by the API.",
+      "secret": true
+     },
+     "sftpPassword": {
+      "type": "string",
+      "description": "SFTP password (sftp). Write-only: never returned by the API.",
+      "secret": true
+     },
+     "sftpPrivateKey": {
+      "type": "string",
+      "description": "SFTP private key (sftp). Write-only: never returned by the API.",
+      "secret": true
+     },
+     "sshHost": {
+      "type": "string",
+      "description": "SFTP host (sftp)."
+     },
+     "sshPort": {
+      "type": "integer",
+      "description": "SFTP port (sftp)."
+     },
+     "sshUser": {
+      "type": "string",
+      "description": "SFTP user (sftp)."
+     }
+    },
+    "type": "object"
+   }
+  },
+  "openship:index/BackupPolicy:BackupPolicy": {
+   "properties": {
+    "cronExpression": {
+     "type": "string",
+     "description": "Standard 5-field cron expression. Omit for a manual-only policy (dashboard/run trigger)."
+    },
+    "destinationId": {
+     "type": "string",
+     "description": "openship_backup_destination.id that receives the backups."
+    },
+    "enabled": {
+     "type": "boolean",
+     "description": "Paused policies keep their schedule but run nothing."
+    },
+    "payloadKind": {
+     "type": "string",
+     "description": "Backup producer: <span pulumi-lang-nodejs=\"`auto`\" pulumi-lang-dotnet=\"`Auto`\" pulumi-lang-go=\"`auto`\" pulumi-lang-python=\"`auto`\" pulumi-lang-yaml=\"`auto`\" pulumi-lang-java=\"`auto`\" pulumi-lang-hcl=\"`auto`\">`auto`</span> picks per workload (volume backups for compose services), or an explicit producer kind."
+    },
+    "postHook": {
+     "type": "string",
+     "description": "Command to run inside the workload after snapshotting."
+    },
+    "preHook": {
+     "type": "string",
+     "description": "Command to run inside the workload before snapshotting (e.g. a database dump/lock)."
+    },
+    "projectId": {
+     "type": "string",
+     "description": "Parent openship_project.id."
+    },
+    "retainCount": {
+     "type": "integer",
+     "description": "Keep at most this many successful runs (platform default: 7)."
+    },
+    "retainDays": {
+     "type": "integer",
+     "description": "Delete runs older than this many days."
+    },
+    "serviceId": {
+     "type": "string",
+     "description": "Back up only this service (a per-service override policy). Omit for the project-level default. Immutable: a policy cannot move between services."
+    },
+    "triggerOnPreDeploy": {
+     "type": "boolean",
+     "description": "Run a backup automatically before each new deployment lands."
+    },
+    "webhookToken": {
+     "type": "string",
+     "description": "Token for the policy's webhook trigger (present when the policy was created with a webhook)."
+    }
+   },
+   "required": [
+    "destinationId",
+    "enabled",
+    "payloadKind",
+    "projectId",
+    "triggerOnPreDeploy",
+    "webhookToken"
+   ],
+   "inputProperties": {
+    "cronExpression": {
+     "type": "string",
+     "description": "Standard 5-field cron expression. Omit for a manual-only policy (dashboard/run trigger)."
+    },
+    "destinationId": {
+     "type": "string",
+     "description": "openship_backup_destination.id that receives the backups."
+    },
+    "enabled": {
+     "type": "boolean",
+     "description": "Paused policies keep their schedule but run nothing."
+    },
+    "payloadKind": {
+     "type": "string",
+     "description": "Backup producer: <span pulumi-lang-nodejs=\"`auto`\" pulumi-lang-dotnet=\"`Auto`\" pulumi-lang-go=\"`auto`\" pulumi-lang-python=\"`auto`\" pulumi-lang-yaml=\"`auto`\" pulumi-lang-java=\"`auto`\" pulumi-lang-hcl=\"`auto`\">`auto`</span> picks per workload (volume backups for compose services), or an explicit producer kind."
+    },
+    "postHook": {
+     "type": "string",
+     "description": "Command to run inside the workload after snapshotting."
+    },
+    "preHook": {
+     "type": "string",
+     "description": "Command to run inside the workload before snapshotting (e.g. a database dump/lock)."
+    },
+    "projectId": {
+     "type": "string",
+     "description": "Parent openship_project.id."
+    },
+    "retainCount": {
+     "type": "integer",
+     "description": "Keep at most this many successful runs (platform default: 7)."
+    },
+    "retainDays": {
+     "type": "integer",
+     "description": "Delete runs older than this many days."
+    },
+    "serviceId": {
+     "type": "string",
+     "description": "Back up only this service (a per-service override policy). Omit for the project-level default. Immutable: a policy cannot move between services."
+    },
+    "triggerOnPreDeploy": {
+     "type": "boolean",
+     "description": "Run a backup automatically before each new deployment lands."
+    }
+   },
+   "requiredInputs": [
+    "destinationId",
+    "projectId"
+   ],
+   "stateInputs": {
+    "description": "Input properties used for looking up and filtering BackupPolicy resources.\n",
+    "properties": {
+     "cronExpression": {
+      "type": "string",
+      "description": "Standard 5-field cron expression. Omit for a manual-only policy (dashboard/run trigger)."
+     },
+     "destinationId": {
+      "type": "string",
+      "description": "openship_backup_destination.id that receives the backups."
+     },
+     "enabled": {
+      "type": "boolean",
+      "description": "Paused policies keep their schedule but run nothing."
+     },
+     "payloadKind": {
+      "type": "string",
+      "description": "Backup producer: <span pulumi-lang-nodejs=\"`auto`\" pulumi-lang-dotnet=\"`Auto`\" pulumi-lang-go=\"`auto`\" pulumi-lang-python=\"`auto`\" pulumi-lang-yaml=\"`auto`\" pulumi-lang-java=\"`auto`\" pulumi-lang-hcl=\"`auto`\">`auto`</span> picks per workload (volume backups for compose services), or an explicit producer kind."
+     },
+     "postHook": {
+      "type": "string",
+      "description": "Command to run inside the workload after snapshotting."
+     },
+     "preHook": {
+      "type": "string",
+      "description": "Command to run inside the workload before snapshotting (e.g. a database dump/lock)."
+     },
+     "projectId": {
+      "type": "string",
+      "description": "Parent openship_project.id."
+     },
+     "retainCount": {
+      "type": "integer",
+      "description": "Keep at most this many successful runs (platform default: 7)."
+     },
+     "retainDays": {
+      "type": "integer",
+      "description": "Delete runs older than this many days."
+     },
+     "serviceId": {
+      "type": "string",
+      "description": "Back up only this service (a per-service override policy). Omit for the project-level default. Immutable: a policy cannot move between services."
+     },
+     "triggerOnPreDeploy": {
+      "type": "boolean",
+      "description": "Run a backup automatically before each new deployment lands."
+     },
+     "webhookToken": {
+      "type": "string",
+      "description": "Token for the policy's webhook trigger (present when the policy was created with a webhook)."
+     }
+    },
+    "type": "object"
+   }
+  },
+  "openship:index/Project:Project": {
+   "properties": {
+    "activeDeploymentId": {
+     "type": "string",
+     "description": "Currently active deployment, when one exists (observation only)."
+    },
+    "createdAt": {
+     "type": "string",
+     "description": "Creation timestamp reported by Openship."
+    },
+    "name": {
+     "type": "string",
+     "description": "Project name (unique per organization, drives the free subdomain slug)."
+    },
+    "serverId": {
+     "type": "string",
+     "description": "Existing connected server (data.openship_server.id). Immutable: changing it is refused at plan time (plan \u00a77)."
+    },
+    "slug": {
+     "type": "string",
+     "description": "Override the auto-generated slug (the free subdomain label). Read back from the server when omitted."
+    }
+   },
+   "required": [
+    "activeDeploymentId",
+    "createdAt",
+    "name",
+    "serverId",
+    "slug"
+   ],
+   "inputProperties": {
+    "name": {
+     "type": "string",
+     "description": "Project name (unique per organization, drives the free subdomain slug)."
+    },
+    "serverId": {
+     "type": "string",
+     "description": "Existing connected server (data.openship_server.id). Immutable: changing it is refused at plan time (plan \u00a77)."
+    },
+    "slug": {
+     "type": "string",
+     "description": "Override the auto-generated slug (the free subdomain label). Read back from the server when omitted."
+    }
+   },
+   "requiredInputs": [
+    "name",
+    "serverId"
+   ],
+   "stateInputs": {
+    "description": "Input properties used for looking up and filtering Project resources.\n",
+    "properties": {
+     "activeDeploymentId": {
+      "type": "string",
+      "description": "Currently active deployment, when one exists (observation only)."
+     },
+     "createdAt": {
+      "type": "string",
+      "description": "Creation timestamp reported by Openship."
+     },
+     "name": {
+      "type": "string",
+      "description": "Project name (unique per organization, drives the free subdomain slug)."
+     },
+     "serverId": {
+      "type": "string",
+      "description": "Existing connected server (data.openship_server.id). Immutable: changing it is refused at plan time (plan \u00a77)."
+     },
+     "slug": {
+      "type": "string",
+      "description": "Override the auto-generated slug (the free subdomain label). Read back from the server when omitted."
+     }
+    },
+    "type": "object"
+   }
+  },
+  "openship:index/Service:Service": {
+   "properties": {
+    "command": {
+     "type": "string",
+     "description": "Shell-string command. Prefer command_argv, which passes an exact argv without shell-word splitting."
+    },
+    "commandArgvs": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Exact container argv (docker-compose Cmd semantics). Wins over <span pulumi-lang-nodejs=\"`command`\" pulumi-lang-dotnet=\"`Command`\" pulumi-lang-go=\"`command`\" pulumi-lang-python=\"`command`\" pulumi-lang-yaml=\"`command`\" pulumi-lang-java=\"`command`\" pulumi-lang-hcl=\"`command`\">`command`</span> upstream; [] clears the image CMD."
+    },
+    "customDomain": {
+     "type": "string",
+     "description": "Public hostname to serve this service on. Its DNS must already point at the server: the platform verifies that, requests a Let's Encrypt certificate and routes the hostname to exposed_port. Requires exposed_port. A domain configured outside OpenTofu is left alone; this attribute owns the domain only while it is set."
+    },
+    "domainStatus": {
+     "type": "string",
+     "description": "Platform status of custom_domain: <span pulumi-lang-nodejs=\"`pending`\" pulumi-lang-dotnet=\"`Pending`\" pulumi-lang-go=\"`pending`\" pulumi-lang-python=\"`pending`\" pulumi-lang-yaml=\"`pending`\" pulumi-lang-java=\"`pending`\" pulumi-lang-hcl=\"`pending`\">`pending`</span> until verified, then <span pulumi-lang-nodejs=\"`active`\" pulumi-lang-dotnet=\"`Active`\" pulumi-lang-go=\"`active`\" pulumi-lang-python=\"`active`\" pulumi-lang-yaml=\"`active`\" pulumi-lang-java=\"`active`\" pulumi-lang-hcl=\"`active`\">`active`</span>; <span pulumi-lang-nodejs=\"`missing`\" pulumi-lang-dotnet=\"`Missing`\" pulumi-lang-go=\"`missing`\" pulumi-lang-python=\"`missing`\" pulumi-lang-yaml=\"`missing`\" pulumi-lang-java=\"`missing`\" pulumi-lang-hcl=\"`missing`\">`missing`</span> when the platform has no record of it. Null without custom_domain."
+    },
+    "domainVerified": {
+     "type": "boolean",
+     "description": "Whether the platform verified that the hostname resolves to this server."
+    },
+    "environment": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "Explicitly NON-secret environment variables. Merged per key: only keys declared here are written or removed; dashboard-set variables and secrets are never touched. Never put secrets here \u2014 use the dashboard (write-only secret references are a plan follow-up, \u00a72).",
+     "secret": true
+    },
+    "exposedPort": {
+     "type": "integer",
+     "description": "Container port the hostname routes to. Required together with custom_domain."
+    },
+    "image": {
+     "type": "string",
+     "description": "Prebuilt container image reference. Prefer digest-pinned refs (repo@sha256:\u2026) or immutable tags."
+    },
+    "name": {
+     "type": "string",
+     "description": "Service name, unique per project (names are the deploy-time identity on the project network)."
+    },
+    "ports": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Compose-style port mappings (e.g. \"3000:80\"). Replaced on update; send [] to clear."
+    },
+    "projectId": {
+     "type": "string",
+     "description": "Parent openship_project.id. Immutable: services cannot move between projects."
+    },
+    "publicEndpoints": {
+     "type": "array",
+     "items": {
+      "$ref": "#/types/openship:index/ServicePublicEndpoint:ServicePublicEndpoint"
+     },
+     "description": "Additional public routes beyond the primary<span pulumi-lang-nodejs=\" customDomain \" pulumi-lang-dotnet=\" CustomDomain \" pulumi-lang-go=\" customDomain \" pulumi-lang-python=\" custom_domain \" pulumi-lang-yaml=\" customDomain \" pulumi-lang-java=\" customDomain \" pulumi-lang-hcl=\" custom_domain \"> customDomain </span>\u2014 one entry per container port, each served on its own hostname (multi-domain apps). Requires custom_domain/exposed_port (the primary route); an entry's port must differ from exposed_port. Routes configured here are owned by this resource \u2014 routes configured elsewhere on other ports are left alone, and each hostname gets its own certificate at deploy time."
+    },
+    "readiness": {
+     "$ref": "#/types/openship:index/ServiceReadiness:ServiceReadiness",
+     "description": "Deploy-time readiness gate. Omitted: inherits the project's, and with neither the deploy does no post-start waiting (a service row existing is NOT success \u2014 the provider waits for this gate)."
+    },
+    "sslExpiresAt": {
+     "type": "string",
+     "description": "Expiry timestamp of the certificate for custom_domain."
+    },
+    "sslIssuer": {
+     "type": "string",
+     "description": "Issuer of the certificate for custom_domain."
+    },
+    "sslStatus": {
+     "type": "string",
+     "description": "Certificate state for custom_domain; <span pulumi-lang-nodejs=\"`active`\" pulumi-lang-dotnet=\"`Active`\" pulumi-lang-go=\"`active`\" pulumi-lang-python=\"`active`\" pulumi-lang-yaml=\"`active`\" pulumi-lang-java=\"`active`\" pulumi-lang-hcl=\"`active`\">`active`</span> once issued."
+    },
+    "volumes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Persistent storage as compose-style mounts of named volumes, e.g. \"data:/var/lib/mysql\". The platform namespaces each name per project, so the data survives every redeploy of the service. Only named volumes: host bind mounts are disabled on the platform. Replaced on update; send [] to unmount them all. Unmounting never deletes the data."
+    }
+   },
+   "required": [
+    "domainStatus",
+    "domainVerified",
+    "image",
+    "name",
+    "projectId",
+    "sslExpiresAt",
+    "sslIssuer",
+    "sslStatus"
+   ],
+   "inputProperties": {
+    "command": {
+     "type": "string",
+     "description": "Shell-string command. Prefer command_argv, which passes an exact argv without shell-word splitting."
+    },
+    "commandArgvs": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Exact container argv (docker-compose Cmd semantics). Wins over <span pulumi-lang-nodejs=\"`command`\" pulumi-lang-dotnet=\"`Command`\" pulumi-lang-go=\"`command`\" pulumi-lang-python=\"`command`\" pulumi-lang-yaml=\"`command`\" pulumi-lang-java=\"`command`\" pulumi-lang-hcl=\"`command`\">`command`</span> upstream; [] clears the image CMD."
+    },
+    "customDomain": {
+     "type": "string",
+     "description": "Public hostname to serve this service on. Its DNS must already point at the server: the platform verifies that, requests a Let's Encrypt certificate and routes the hostname to exposed_port. Requires exposed_port. A domain configured outside OpenTofu is left alone; this attribute owns the domain only while it is set."
+    },
+    "environment": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "Explicitly NON-secret environment variables. Merged per key: only keys declared here are written or removed; dashboard-set variables and secrets are never touched. Never put secrets here \u2014 use the dashboard (write-only secret references are a plan follow-up, \u00a72).",
+     "secret": true
+    },
+    "exposedPort": {
+     "type": "integer",
+     "description": "Container port the hostname routes to. Required together with custom_domain."
+    },
+    "image": {
+     "type": "string",
+     "description": "Prebuilt container image reference. Prefer digest-pinned refs (repo@sha256:\u2026) or immutable tags."
+    },
+    "name": {
+     "type": "string",
+     "description": "Service name, unique per project (names are the deploy-time identity on the project network)."
+    },
+    "ports": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Compose-style port mappings (e.g. \"3000:80\"). Replaced on update; send [] to clear."
+    },
+    "projectId": {
+     "type": "string",
+     "description": "Parent openship_project.id. Immutable: services cannot move between projects."
+    },
+    "publicEndpoints": {
+     "type": "array",
+     "items": {
+      "$ref": "#/types/openship:index/ServicePublicEndpoint:ServicePublicEndpoint"
+     },
+     "description": "Additional public routes beyond the primary<span pulumi-lang-nodejs=\" customDomain \" pulumi-lang-dotnet=\" CustomDomain \" pulumi-lang-go=\" customDomain \" pulumi-lang-python=\" custom_domain \" pulumi-lang-yaml=\" customDomain \" pulumi-lang-java=\" customDomain \" pulumi-lang-hcl=\" custom_domain \"> customDomain </span>\u2014 one entry per container port, each served on its own hostname (multi-domain apps). Requires custom_domain/exposed_port (the primary route); an entry's port must differ from exposed_port. Routes configured here are owned by this resource \u2014 routes configured elsewhere on other ports are left alone, and each hostname gets its own certificate at deploy time."
+    },
+    "readiness": {
+     "$ref": "#/types/openship:index/ServiceReadiness:ServiceReadiness",
+     "description": "Deploy-time readiness gate. Omitted: inherits the project's, and with neither the deploy does no post-start waiting (a service row existing is NOT success \u2014 the provider waits for this gate)."
+    },
+    "volumes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Persistent storage as compose-style mounts of named volumes, e.g. \"data:/var/lib/mysql\". The platform namespaces each name per project, so the data survives every redeploy of the service. Only named volumes: host bind mounts are disabled on the platform. Replaced on update; send [] to unmount them all. Unmounting never deletes the data."
+    }
+   },
+   "requiredInputs": [
+    "image",
+    "name",
+    "projectId"
+   ],
+   "stateInputs": {
+    "description": "Input properties used for looking up and filtering Service resources.\n",
+    "properties": {
+     "command": {
+      "type": "string",
+      "description": "Shell-string command. Prefer command_argv, which passes an exact argv without shell-word splitting."
+     },
+     "commandArgvs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Exact container argv (docker-compose Cmd semantics). Wins over <span pulumi-lang-nodejs=\"`command`\" pulumi-lang-dotnet=\"`Command`\" pulumi-lang-go=\"`command`\" pulumi-lang-python=\"`command`\" pulumi-lang-yaml=\"`command`\" pulumi-lang-java=\"`command`\" pulumi-lang-hcl=\"`command`\">`command`</span> upstream; [] clears the image CMD."
+     },
+     "customDomain": {
+      "type": "string",
+      "description": "Public hostname to serve this service on. Its DNS must already point at the server: the platform verifies that, requests a Let's Encrypt certificate and routes the hostname to exposed_port. Requires exposed_port. A domain configured outside OpenTofu is left alone; this attribute owns the domain only while it is set."
+     },
+     "domainStatus": {
+      "type": "string",
+      "description": "Platform status of custom_domain: <span pulumi-lang-nodejs=\"`pending`\" pulumi-lang-dotnet=\"`Pending`\" pulumi-lang-go=\"`pending`\" pulumi-lang-python=\"`pending`\" pulumi-lang-yaml=\"`pending`\" pulumi-lang-java=\"`pending`\" pulumi-lang-hcl=\"`pending`\">`pending`</span> until verified, then <span pulumi-lang-nodejs=\"`active`\" pulumi-lang-dotnet=\"`Active`\" pulumi-lang-go=\"`active`\" pulumi-lang-python=\"`active`\" pulumi-lang-yaml=\"`active`\" pulumi-lang-java=\"`active`\" pulumi-lang-hcl=\"`active`\">`active`</span>; <span pulumi-lang-nodejs=\"`missing`\" pulumi-lang-dotnet=\"`Missing`\" pulumi-lang-go=\"`missing`\" pulumi-lang-python=\"`missing`\" pulumi-lang-yaml=\"`missing`\" pulumi-lang-java=\"`missing`\" pulumi-lang-hcl=\"`missing`\">`missing`</span> when the platform has no record of it. Null without custom_domain."
+     },
+     "domainVerified": {
+      "type": "boolean",
+      "description": "Whether the platform verified that the hostname resolves to this server."
+     },
+     "environment": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Explicitly NON-secret environment variables. Merged per key: only keys declared here are written or removed; dashboard-set variables and secrets are never touched. Never put secrets here \u2014 use the dashboard (write-only secret references are a plan follow-up, \u00a72).",
+      "secret": true
+     },
+     "exposedPort": {
+      "type": "integer",
+      "description": "Container port the hostname routes to. Required together with custom_domain."
+     },
+     "image": {
+      "type": "string",
+      "description": "Prebuilt container image reference. Prefer digest-pinned refs (repo@sha256:\u2026) or immutable tags."
+     },
+     "name": {
+      "type": "string",
+      "description": "Service name, unique per project (names are the deploy-time identity on the project network)."
+     },
+     "ports": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Compose-style port mappings (e.g. \"3000:80\"). Replaced on update; send [] to clear."
+     },
+     "projectId": {
+      "type": "string",
+      "description": "Parent openship_project.id. Immutable: services cannot move between projects."
+     },
+     "publicEndpoints": {
+      "type": "array",
+      "items": {
+       "$ref": "#/types/openship:index/ServicePublicEndpoint:ServicePublicEndpoint"
+      },
+      "description": "Additional public routes beyond the primary<span pulumi-lang-nodejs=\" customDomain \" pulumi-lang-dotnet=\" CustomDomain \" pulumi-lang-go=\" customDomain \" pulumi-lang-python=\" custom_domain \" pulumi-lang-yaml=\" customDomain \" pulumi-lang-java=\" customDomain \" pulumi-lang-hcl=\" custom_domain \"> customDomain </span>\u2014 one entry per container port, each served on its own hostname (multi-domain apps). Requires custom_domain/exposed_port (the primary route); an entry's port must differ from exposed_port. Routes configured here are owned by this resource \u2014 routes configured elsewhere on other ports are left alone, and each hostname gets its own certificate at deploy time."
+     },
+     "readiness": {
+      "$ref": "#/types/openship:index/ServiceReadiness:ServiceReadiness",
+      "description": "Deploy-time readiness gate. Omitted: inherits the project's, and with neither the deploy does no post-start waiting (a service row existing is NOT success \u2014 the provider waits for this gate)."
+     },
+     "sslExpiresAt": {
+      "type": "string",
+      "description": "Expiry timestamp of the certificate for custom_domain."
+     },
+     "sslIssuer": {
+      "type": "string",
+      "description": "Issuer of the certificate for custom_domain."
+     },
+     "sslStatus": {
+      "type": "string",
+      "description": "Certificate state for custom_domain; <span pulumi-lang-nodejs=\"`active`\" pulumi-lang-dotnet=\"`Active`\" pulumi-lang-go=\"`active`\" pulumi-lang-python=\"`active`\" pulumi-lang-yaml=\"`active`\" pulumi-lang-java=\"`active`\" pulumi-lang-hcl=\"`active`\">`active`</span> once issued."
+     },
+     "volumes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Persistent storage as compose-style mounts of named volumes, e.g. \"data:/var/lib/mysql\". The platform namespaces each name per project, so the data survives every redeploy of the service. Only named volumes: host bind mounts are disabled on the platform. Replaced on update; send [] to unmount them all. Unmounting never deletes the data."
+     }
+    },
+    "type": "object"
+   }
+  }
+ },
+ "functions": {
+  "openship:index/getServer:getServer": {
+   "inputs": {
+    "description": "A collection of arguments for invoking getServer.\n",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id"
+    ]
+   },
+   "outputs": {
+    "description": "A collection of values returned by getServer.\n",
+    "properties": {
+     "createdAt": {
+      "type": "string"
+     },
+     "id": {
+      "type": "string"
+     },
+     "isLocal": {
+      "type": "boolean"
+     },
+     "name": {
+      "type": "string"
+     },
+     "sshHost": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "createdAt",
+     "id",
+     "isLocal",
+     "name",
+     "sshHost"
+    ],
+    "type": "object"
+   }
+  },
+  "pulumi:providers:openship/terraformConfig": {
+   "description": "This function returns a Terraform config object with terraform-namecased keys,to be used with the Terraform Module Provider.",
+   "inputs": {
+    "properties": {
+     "__self__": {
+      "type": "ref",
+      "$ref": "#/provider"
+     }
+    },
+    "type": "pulumi:providers:openship/terraformConfig",
+    "required": [
+     "__self__"
+    ]
+   },
+   "outputs": {
+    "properties": {
+     "result": {
+      "additionalProperties": {
+       "$ref": "pulumi.json#/Any"
+      },
+      "type": "object"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ "version": "v0.6.0-test.1"
+}

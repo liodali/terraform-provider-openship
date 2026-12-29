@@ -32,8 +32,10 @@ $(TFGEN): $(wildcard pulumi/provider/*.go)
 	go build -o $(TFGEN) -ldflags "-X main.version=$(VERSION)" ./pulumi/cmd/pulumi-tfgen-openship
 
 schema: $(TFGEN)
+	# tfgen does NOT stamp the version into the schema (verified: the raw
+	# output carries none) — inject it, then stage for the plugin embed and
+	# the SDK zip. Pulumi package consumers require the schema to carry it.
 	$(TFGEN) schema -o $(SDK)/schema
-	# The schema version is stamped here; SDK manifests get theirs in versionize.
 	python3 -c "import json; p='$(SDK)/schema/schema.json'; d=json.load(open(p)); d['version']='$(VERSION)'; json.dump(d, open(p,'w'), indent=1)"
 	cp $(SDK)/schema/schema.json $(SDK)/schema/bridge-metadata.json $(EMBED)/
 
@@ -49,12 +51,12 @@ sdks: schema
 	cd pulumi && dist/pulumi-tfgen-openship nodejs -o sdk/nodejs
 	cd pulumi && dist/pulumi-tfgen-openship python -o sdk/python
 	cd pulumi && dist/pulumi-tfgen-openship go    -o sdk/go
-	# tfgen does not emit a go module for the SDK; write one so the generated
-	# package is importable as github.com/liodali/terraform-provider-openship/pulumi/sdk/go.
+	# tfgen emits code but not the go module: sdk/go/go.mod is maintained here
+	# (module path fixed; the pulumi SDK require pinned to the root module's).
 	printf 'module github.com/liodali/terraform-provider-openship/pulumi/sdk/go\n\ngo 1.25\n\nrequire github.com/pulumi/pulumi/sdk/v3 %s\n' "$$(go list -m -f '{{.Version}}' github.com/pulumi/pulumi/sdk/v3)" > $(SDK)/go/go.mod
 	# Rust has no tfgen target; skipped by decision (no official Pulumi support).
 
-plugin:
+plugin: schema
 	go build -o $(PLUGIN) -ldflags "-X main.version=$(VERSION)" ./pulumi/provider/cmd/pulumi-resource-openship
 
 verify: $(SDK)/nodejs/package.json
@@ -79,12 +81,20 @@ verify: $(SDK)/nodejs/package.json
 	test -d $(SDK)/python/pulumi_openship || { echo "FAIL: python package dir missing"; exit 1; }
 	test -f $(SDK)/python/pulumi_openship/project.py || { echo "FAIL: python project.py missing"; exit 1; }
 	test -f $(SDK)/python/pulumi_openship/service.py || { echo "FAIL: python service.py missing"; exit 1; }
-	python3 -c "s=open('$(SDK)/python/setup.py').read(); want='VERSION = \"$(NPM_VERSION)\"'; print('python version line present:', want in s); sys.exit(0 if want in s else 1)"
+	python3 -c "import sys; s=open('$(SDK)/python/setup.py').read(); want='VERSION = \"$(NPM_VERSION)\"'; print('python version line present:', want in s); sys.exit(0 if want in s else 1)"
 	@echo "python SDK: OK"
 	test -f $(SDK)/go/go.mod || { echo "FAIL: go go.mod missing"; exit 1; }
 	grep -q "^module github.com/liodali/terraform-provider-openship/pulumi/sdk/go" $(SDK)/go/go.mod || { echo "FAIL: go.mod has the wrong module path"; exit 1; }
 	test -d $(SDK)/go/openship || { echo "FAIL: go openship package dir missing"; exit 1; }
-	@echo "go SDK: OK"
+	test -f $(SDK)/go/openship/provider.go || { echo "FAIL: go provider.go missing"; exit 1; }
+	test -f $(SDK)/go/openship/service.go || { echo "FAIL: go service.go missing"; exit 1; }
+	test -f $(SDK)/go/openship/project.go || { echo "FAIL: go project.go missing"; exit 1; }
+	# The generated SDK must carry the RELEASE version, not the 1.0.0 fallback.
+	grep -rq "semver.MustParse(\"$(NPM_VERSION)\")" $(SDK)/go/openship/ || { echo "FAIL: go SDK does not carry version $(NPM_VERSION)"; exit 1; }
+	# And it must compile against the pinned pulumi SDK. go mod tidy fills
+	# go.sum (and indirect requires) from the module cache.
+	cd $(SDK)/go && go mod tidy && go build ./...
+	@echo "go SDK: OK (version $(VERSION), compiles)"
 
 verify-plugin:
 	test -f $(PLUGIN) || { echo "FAIL: plugin binary missing (run make plugin)"; exit 1; }
