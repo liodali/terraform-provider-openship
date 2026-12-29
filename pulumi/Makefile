@@ -51,6 +51,11 @@ sdks: schema
 	cd pulumi && dist/pulumi-tfgen-openship nodejs -o sdk/nodejs
 	cd pulumi && dist/pulumi-tfgen-openship python -o sdk/python
 	cd pulumi && dist/pulumi-tfgen-openship go    -o sdk/go
+	# RespectSchemaVersion selects the schema version for the emitted
+	# registration code, but SdkVersion itself is emitted ZERO — the resource
+	# modules would register as 1.0.0 and versioned typed references would
+	# never deserialize into typed resources. Stamp the release version.
+	python3 -c "p='$(SDK)/go/openship/internal/pulumiVersion.go'; s=open(p).read(); s=s.replace('var SdkVersion semver.Version = semver.Version{}', 'var SdkVersion semver.Version = semver.MustParse(\"$(NPM_VERSION)\")'); open(p,'w').write(s)"
 	# tfgen emits code but not the go module: sdk/go/go.mod is maintained here
 	# (module path fixed; the pulumi SDK require pinned to the root module's).
 	printf 'module github.com/liodali/terraform-provider-openship/pulumi/sdk/go\n\ngo 1.25\n\nrequire github.com/pulumi/pulumi/sdk/v3 %s\n' "$$(go list -m -f '{{.Version}}' github.com/pulumi/pulumi/sdk/v3)" > $(SDK)/go/go.mod
@@ -91,9 +96,17 @@ verify: $(SDK)/nodejs/package.json
 	test -f $(SDK)/go/openship/project.go || { echo "FAIL: go project.go missing"; exit 1; }
 	# The generated SDK must carry the RELEASE version, not the 1.0.0 fallback.
 	grep -rq "semver.MustParse(\"$(NPM_VERSION)\")" $(SDK)/go/openship/ || { echo "FAIL: go SDK does not carry version $(NPM_VERSION)"; exit 1; }
-	# And it must compile against the pinned pulumi SDK. go mod tidy fills
-	# go.sum (and indirect requires) from the module cache.
-	cd $(SDK)/go && go mod tidy && go build ./...
+	# Provider registration + typed reference loading: the version-identity
+	# tests (tracked under pulumi/overlay/) are copied into the generated
+	# tree and run there — they assert the stamped SdkVersion is what the
+	# package reports as its own version, the exact value init() registers
+	# the resource modules with, and the version a 0.6.0 typed reference
+	# must match to deserialize into typed resources.
+	cp pulumi/overlay/internal/sdk_version_identity_test.go $(SDK)/go/openship/internal/
+	cp pulumi/overlay/pulumi_state_reference_test.go $(SDK)/go/openship/
+	cd $(SDK)/go && export PULUMI_RELEASE_VERSION="$(NPM_VERSION)" && go mod tidy && go test ./openship/... \
+	  -run 'TestSdkVersionMatchesRelease|TestVersionedTypedReferenceSelection' && \
+	  rm -f openship/internal/sdk_version_identity_test.go openship/pulumi_state_reference_test.go && go build ./...
 	@echo "go SDK: OK (version $(VERSION), compiles)"
 
 verify-plugin:
