@@ -94,7 +94,7 @@ jobs:
             sdk/python/setup.py \
             sdk/go/go.mod \
             sdk/schema/schema.json; do
-            unzip -l "dist/release/pulumi-openship-sdk-$TAG.zip" | grep -qF "$required" \
+            unzip -l "dist/release/pulumi-openship-sdk-$TAG.zip" | grep -F "$required" >/dev/null \
               || { echo "FAIL: $required missing from the SDK zip"; exit 1; }
           done
 

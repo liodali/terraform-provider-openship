@@ -50,6 +50,12 @@ func Info(version string) tfbridge.ProviderInfo {
 		},
 		Golang: &tfbridge.GolangInfo{
 			ImportBasePath: "github.com/liodali/terraform-provider-openship/pulumi/sdk/go/openship",
+			// ModulePath makes tfgen emit sdk/go/go.mod with the release
+			// version in the require line; without it the SDK has no module.
+			ModulePath: "github.com/liodali/terraform-provider-openship/pulumi/sdk/go",
+			// The generated registration selects the plugin version from the
+			// schema — matching the release — instead of a default 1.0.0.
+			RespectSchemaVersion: true,
 		},
 
 		Resources: map[string]*tfbridge.ResourceInfo{
