@@ -62,8 +62,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Schema + SDKs (TypeScript, Python, Go)
-        run: make -f pulumi/Makefile schema VERSION="${{ github.ref_name }}"
+      - name: Schema, SDKs and version stamping (TypeScript, Python, Go)
+        run: make -f pulumi/Makefile sdks versionize VERSION="${{ github.ref_name }}"
+
+      - name: Verify generated artifacts
+        run: make -f pulumi/Makefile verify VERSION="${{ github.ref_name }}"
 
       - name: Plugin archives (Pulumi download convention)
         run: |
@@ -76,12 +79,24 @@ jobs:
               -o "pulumi/dist/release/$platform/pulumi-resource-openship" \
               -ldflags "-s -w -X main.version=$TAG" \
               ./pulumi/provider/cmd/pulumi-resource-openship
+            grep -aq "$TAG" "pulumi/dist/release/$platform/pulumi-resource-openship" \
+              || { echo "FAIL: $platform plugin binary does not embed $TAG"; exit 1; }
             tar -czf "pulumi/dist/release/pulumi-resource-openship-$TAG-$platform.tar.gz" \
               -C "pulumi/dist/release/$platform" pulumi-resource-openship
           done
           # Schema + generated SDKs as convenience artifacts (zip the tree the
           # pipeline generated; no node_modules is ever present in it).
           cd pulumi && zip -qr "dist/release/pulumi-openship-sdk-$TAG.zip" sdk/nodejs sdk/python sdk/go sdk/schema
+          # The SDK zip must actually contain what the release claims: the
+          # three generated SDKs and the package schema.
+          for required in \
+            sdk/nodejs/package.json \
+            sdk/python/setup.py \
+            sdk/go/go.mod \
+            sdk/schema/schema.json; do
+            unzip -l "dist/release/pulumi-openship-sdk-$TAG.zip" | grep -qF "$required" \
+              || { echo "FAIL: $required missing from the SDK zip"; exit 1; }
+          done
 
       - name: Checksum + GPG signature
         run: |
