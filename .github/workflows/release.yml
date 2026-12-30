@@ -13,6 +13,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag whose Pulumi artifacts should be built or recovered"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -20,7 +26,7 @@ permissions:
 jobs:
   release:
     # Never run from forks.
-    if: github.repository == 'liodali/terraform-provider-openship'
+    if: github.repository == 'liodali/terraform-provider-openship' && github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: production
 
@@ -50,28 +56,49 @@ jobs:
   # pulumi/provider/info.go resolves without a registry:
   #   pulumi-resource-openship-<tag>-<os>-<arch>.tar.gz
   pulumi:
-    if: github.repository == 'liodali/terraform-provider-openship'
+    if: ${{ always() && !cancelled() && github.repository == 'liodali/terraform-provider-openship' && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     needs: release
     runs-on: ubuntu-latest
     environment: production
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
     steps:
+      - name: Validate release tag
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] || {
+            echo "Expected a release tag such as v0.6.0"; exit 1;
+          }
+
+      - name: Verify existing release for recovery
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
 
+      - name: Install Pulumi CLI for SDK generation
+        uses: pulumi/setup-pulumi@v2
+        with:
+          pulumi-version: "3.283.0"
+
       - name: Schema, SDKs and version stamping (TypeScript, Python, Go)
-        run: make -f pulumi/Makefile sdks versionize VERSION="${{ github.ref_name }}"
+        run: make -f pulumi/Makefile sdks versionize VERSION="$RELEASE_TAG"
 
       - name: Verify generated artifacts
-        run: make -f pulumi/Makefile verify VERSION="${{ github.ref_name }}"
+        run: make -f pulumi/Makefile verify VERSION="$RELEASE_TAG"
 
       - name: Plugin archives (Pulumi download convention)
         run: |
           set -euo pipefail
-          TAG="${{ github.ref_name }}"
+          TAG="$RELEASE_TAG"
           mkdir -p pulumi/dist/release
           for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
             os="${platform%-*}"; arch="${platform##*-}"
@@ -107,7 +134,7 @@ jobs:
       - name: Checksum + GPG signature
         run: |
           set -euo pipefail
-          TAG="${{ github.ref_name }}"
+          TAG="$RELEASE_TAG"
           printf '%s' "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
           cd pulumi/dist/release
           sha256sum *.tar.gz *.zip > "pulumi-openship_${TAG}_SHA256SUMS"
@@ -119,7 +146,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ github.ref_name }}" \
+          gh release upload "$RELEASE_TAG" \
             pulumi/dist/release/*.tar.gz \
             pulumi/dist/release/*.zip \
             pulumi/dist/release/pulumi-openship_*SHA256SUMS \
