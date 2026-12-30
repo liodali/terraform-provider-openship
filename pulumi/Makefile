@@ -97,13 +97,15 @@ verify: $(SDK)/nodejs/package.json
 	# The generated SDK must carry the RELEASE version, not the 1.0.0 fallback.
 	grep -rq "semver.MustParse(\"$(NPM_VERSION)\")" $(SDK)/go/openship/ || { echo "FAIL: go SDK does not carry version $(NPM_VERSION)"; exit 1; }
 	# Provider registration + typed reference loading: the version-identity
-	# tests (tracked under pulumi/overlay/) are copied into the generated
+	# tests (tracked under pulumi/_overlay/ — the underscore keeps them out
+	# of root-level `go build/vet/test ./...`; they only compile inside the
+	# generated SDK) are copied into the generated
 	# tree and run there — they assert the stamped SdkVersion is what the
 	# package reports as its own version, the exact value init() registers
 	# the resource modules with, and the version a 0.6.0 typed reference
 	# must match to deserialize into typed resources.
-	cp pulumi/overlay/internal/sdk_version_identity_test.go $(SDK)/go/openship/internal/
-	cp pulumi/overlay/pulumi_state_reference_test.go $(SDK)/go/openship/
+	cp pulumi/_overlay/internal/sdk_version_identity_test.go $(SDK)/go/openship/internal/
+	cp pulumi/_overlay/pulumi_state_reference_test.go $(SDK)/go/openship/
 	cd $(SDK)/go && export PULUMI_RELEASE_VERSION="$(NPM_VERSION)" && go mod tidy && go test ./openship/... \
 	  -run 'TestSdkVersionMatchesRelease|TestVersionedTypedReferenceSelection' && \
 	  rm -f openship/internal/sdk_version_identity_test.go openship/pulumi_state_reference_test.go && go build ./...
