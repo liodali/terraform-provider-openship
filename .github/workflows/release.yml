@@ -62,6 +62,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # tfgen does not generate SDKs itself — it execs the pulumi CLI for
+      # every language (pulumi package gen-sdk). Install the same version
+      # as the codegen library pinned in go.mod and keep the two in step
+      # when bumping.
+      - name: Install Pulumi CLI (same version as the codegen library)
+        run: |
+          curl -fsSL https://get.pulumi.com | sh -s -- --version 3.283.0
+          echo "$HOME/.pulumi/bin" >> "$GITHUB_PATH"
+
       - name: Schema, SDKs and version stamping (TypeScript, Python, Go)
         run: make -f pulumi/Makefile sdks versionize VERSION="${{ github.ref_name }}"
 

@@ -50,6 +50,10 @@ versionize: $(SDK)/nodejs/package.json
 	python3 -c "p='$(SDK)/python/setup.py'; s=open(p).read(); s=s.replace('VERSION = \"0.0.0\"', 'VERSION = \"$(NPM_VERSION)\"'); open(p,'w').write(s)"
 
 sdks: schema
+	# tfgen execs the pulumi CLI for SDK generation (pulumi package
+	# gen-sdk) — without it the failure is a bare "executable file not
+	# found in $$PATH". Fail with the fix instead.
+	@command -v pulumi >/dev/null 2>&1 || { echo "FAIL: the pulumi CLI must be on PATH — tfgen delegates SDK generation to it. Install: curl -fsSL https://get.pulumi.com | sh"; exit 1; }
 	# SDK languages read provider/cmd/pulumi-resource-openship/schema.json
 	# relative to the working directory — run from pulumi/.
 	cd pulumi && dist/pulumi-tfgen-openship nodejs -o sdk/nodejs
