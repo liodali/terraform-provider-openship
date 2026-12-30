@@ -40,9 +40,13 @@ schema: $(TFGEN)
 	cp $(SDK)/schema/schema.json $(SDK)/schema/bridge-metadata.json $(EMBED)/
 
 # tfgen emits version PLACEHOLDERS ("${VERSION}" in package.json, VERSION
-# = "0.0.0" in setup.py) — stamp the real version into both.
+# = "0.0.0" in setup.py) — stamp the real version into both. bin/package.json
+# is the copy the compiled bin/*.js read at runtime (utilities.js resolves
+# ./package.json relative to bin/ for getVersion), so it carries the release
+# version too.
 versionize: $(SDK)/nodejs/package.json
 	python3 -c "import json; p='$(SDK)/nodejs/package.json'; d=json.load(open(p)); d['version']='$(NPM_VERSION)'; json.dump(d, open(p,'w'), indent=4)"
+	python3 -c "import json; p='$(SDK)/nodejs/bin/package.json'; d=json.load(open(p)); d['version']='$(NPM_VERSION)'; json.dump(d, open(p,'w'), indent=4)"
 	python3 -c "p='$(SDK)/python/setup.py'; s=open(p).read(); s=s.replace('VERSION = \"0.0.0\"', 'VERSION = \"$(NPM_VERSION)\"'); open(p,'w').write(s)"
 
 sdks: schema
@@ -56,6 +60,15 @@ sdks: schema
 	# modules would register as 1.0.0 and versioned typed references would
 	# never deserialize into typed resources. Stamp the release version.
 	python3 -c "p='$(SDK)/go/openship/internal/pulumiVersion.go'; s=open(p).read(); s=s.replace('var SdkVersion semver.Version = semver.Version{}', 'var SdkVersion semver.Version = semver.MustParse(\"$(NPM_VERSION)\")'); open(p,'w').write(s)"
+	# tfgen emits SOURCES only: package.json has no entry point (main/types
+	# are only added for Pulumi's own bundled SDK) and bin/ never exists, so
+	# the package cannot load. Stamp the entry points, install deps, compile
+	# with tsc, and mirror package.json into bin/ — the compiled utilities.js
+	# reads ./package.json relative to bin/ for getVersion (and the engine
+	# receives that version).
+	python3 -c "import json; p='$(SDK)/nodejs/package.json'; d=json.load(open(p)); d['main']='bin/index.js'; d['types']='bin/index.d.ts'; json.dump(d, open(p,'w'), indent=4)"
+	cd $(SDK)/nodejs && npm install --no-fund --no-audit --loglevel=error && npm run build
+	cp $(SDK)/nodejs/package.json $(SDK)/nodejs/bin/package.json
 	# tfgen emits code but not the go module: sdk/go/go.mod is maintained here
 	# (module path fixed; the pulumi SDK require pinned to the root module's).
 	printf 'module github.com/liodali/terraform-provider-openship/pulumi/sdk/go\n\ngo 1.25\n\nrequire github.com/pulumi/pulumi/sdk/v3 %s\n' "$$(go list -m -f '{{.Version}}' github.com/pulumi/pulumi/sdk/v3)" > $(SDK)/go/go.mod
@@ -81,7 +94,18 @@ verify: $(SDK)/nodejs/package.json
 	test -f $(SDK)/nodejs/service.ts || { echo "FAIL: nodejs service.ts missing"; exit 1; }
 	test -f $(SDK)/nodejs/getServer.ts || { echo "FAIL: nodejs getServer.ts missing"; exit 1; }
 	python3 -c "import json,sys; got=json.load(open('$(SDK)/nodejs/package.json')).get('version'); print('nodejs version:', got); sys.exit(0 if got == '$(NPM_VERSION)' else 1)"
-	@echo "nodejs SDK: OK"
+	# The released package must LOAD: package.json carries the entry points
+	# (tfgen omits main/types), the compiled bin/ exists, and the compiled
+	# code finds bin/package.json (getVersion reads ./package.json relative
+	# to bin/). Both runtime loads below are the exact package-root and
+	# bin/index.js paths a consumer takes.
+	python3 -c "import json,sys; d=json.load(open('$(SDK)/nodejs/package.json')); ok = d.get('main') == 'bin/index.js' and d.get('types') == 'bin/index.d.ts'; print('nodejs entry points:', d.get('main'), d.get('types')); sys.exit(0 if ok else 1)"
+	test -f $(SDK)/nodejs/bin/index.js || { echo "FAIL: nodejs bin/index.js missing (tsc build did not run)"; exit 1; }
+	test -f $(SDK)/nodejs/bin/package.json || { echo "FAIL: nodejs bin/package.json missing"; exit 1; }
+	python3 -c "import json,sys; got=json.load(open('$(SDK)/nodejs/bin/package.json')).get('version'); print('nodejs bin version:', got); sys.exit(0 if got == '$(NPM_VERSION)' else 1)"
+	cd $(SDK)/nodejs && node -e "const v = require('./bin/utilities.js').getVersion(); if (v !== '$(NPM_VERSION)') { console.error('FAIL: getVersion() returned ' + v); process.exit(1); }"
+	cd $(SDK)/nodejs && node -e "require('.')"
+	@echo "nodejs SDK: OK (loads, version $(NPM_VERSION))"
 	test -f $(SDK)/python/setup.py || { echo "FAIL: python setup.py missing"; exit 1; }
 	test -d $(SDK)/python/pulumi_openship || { echo "FAIL: python package dir missing"; exit 1; }
 	test -f $(SDK)/python/pulumi_openship/project.py || { echo "FAIL: python project.py missing"; exit 1; }

@@ -85,12 +85,18 @@ jobs:
               -C "pulumi/dist/release/$platform" pulumi-resource-openship
           done
           # Schema + generated SDKs as convenience artifacts (zip the tree the
-          # pipeline generated; no node_modules is ever present in it).
-          cd pulumi && zip -qr "dist/release/pulumi-openship-sdk-$TAG.zip" sdk/nodejs sdk/python sdk/go sdk/schema
+          # pipeline generated; node_modules is build-side only and never
+          # enters the archive).
+          cd pulumi && zip -qr "dist/release/pulumi-openship-sdk-$TAG.zip" sdk/nodejs sdk/python sdk/go sdk/schema \
+            -x "sdk/nodejs/node_modules/*"
           # The SDK zip must actually contain what the release claims: the
-          # three generated SDKs and the package schema.
+          # three generated SDKs, the package schema, and the COMPILED node
+          # package (entry point + bin/package.json, without which the
+          # sources would not load as a package).
           for required in \
             sdk/nodejs/package.json \
+            sdk/nodejs/bin/index.js \
+            sdk/nodejs/bin/package.json \
             sdk/python/setup.py \
             sdk/go/go.mod \
             sdk/schema/schema.json; do
